@@ -111,6 +111,12 @@ object DouyinParser : VideoParser {
         "download_addr", "downloadAddr"
     )
 
+    /**
+     * 音频地址的特征片段：抖音的 BGM 走 `/ies-music/` 前缀，文件本身是 mp3/m4a；录屏转出的 aac 也算。
+     * 动图地址过滤与 BGM 识别共用这一份，免得两处关键字不同步。
+     */
+    private val AUDIO_MARKS = listOf(".mp3", ".m4a", ".aac", "ies-music")
+
     // ------------------------------------------------------------------ 正则
 
     /** 短链（仓库层一般已经展开过，这里再兜一次，防止上层没展开/展开失败） */
@@ -170,7 +176,7 @@ object DouyinParser : VideoParser {
         try {
             val target = resolveLink(link)
             val outcome = fetchMobileWork(target, cookie)
-            outcome.work?.let { return buildFromWork(target, it) }
+            outcome.work?.let { return buildFromWork(target, enrichNote(link, target, it)) }
             failure = outcome.failure
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -214,6 +220,8 @@ object DouyinParser : VideoParser {
         val images: List<String> = emptyList(),
         /** 与 [images] 一一对应的动图资源（Live Photo）；没有动图时是等长的空串 */
         val motions: List<String> = emptyList(),
+        /** 图文作品的背景音乐（BGM）；视频作品的音轨就在视频里，不走这个字段 */
+        val musicUrl: String = "",
         val videos: List<Candidate> = emptyList(),
         /** 源视频宽高：决定清晰度阶梯从哪一档开始（1080 的源就别去问 4k） */
         val width: Int = 0,
@@ -351,6 +359,36 @@ object DouyinParser : VideoParser {
         return sources
     }
 
+    /**
+     * 图文作品补一次「电脑界面」：分享页通常只给静图与配乐，**会动的那一半**（3 秒视频）只在
+     * PC 版详情页里挂得出来（实测同一条作品在 douyin.com 上是「图片 + 视频 + 音乐」三份资源）。
+     *
+     * 命中条件刻意收窄：只有图文、且动图或配乐缺一项时才跑 —— 这一跑是个桌面 UA 的隐藏 WebView，
+     * 冷启动 25–40 秒，绝不能落到普通视频作品的常规路径上。
+     * 图片按顺序对齐：两张图片列表长度一致才采用页面给的动图，否则宁可保持「没有动图」，
+     * 免得把别的图的视频配到这张上（多图轮播最容易出错）。
+     */
+    private suspend fun enrichNote(link: DetectedVideoLink, target: Target, work: Work): Work {
+        if (work.images.isEmpty()) return work
+        val hasMotion = work.motions.any { it.isNotBlank() }
+        if (hasMotion && work.musicUrl.isNotBlank()) return work
+        val payload = fetchViaWebView(link) ?: return work
+        val motions = when {
+            hasMotion -> work.motions
+            payload.images.size == work.images.size && payload.motions.size == work.images.size ->
+                payload.motions
+            else -> work.motions
+        }
+        val music = work.musicUrl.ifBlank { payload.music }
+        DiagnosticLog.warn(
+            DiagnosticLog.NETWORK,
+            "douyin_note_enrich",
+            "电脑界面补全：id=${target.id} images=${work.images.size} " +
+                "motions=${motions.count { it.isNotBlank() }} music=${music.isNotBlank()}"
+        )
+        return work.copy(motions = motions, musicUrl = music)
+    }
+
     /** JSON 形态的源（iteminfo 接口 / 某些重定向后的分享页会直接回 JSON） */
     private fun fromJsonBody(body: String): Work? {
         val value = runCatching { JSONTokener(body).nextValue() }.getOrNull() ?: return null
@@ -480,10 +518,39 @@ object DouyinParser : VideoParser {
             createTime = item.optLongAny("create_time", "createTime"),
             images = imageUrls,
             motions = motions,
+            musicUrl = musicUrlOf(item, imageUrls, motions),
             videos = candidates.values.toList(),
             width = video?.optInt("width", 0) ?: 0,
             height = video?.optInt("height", 0) ?: 0
         )
+    }
+
+    /**
+     * 取图文作品的背景音乐（BGM）直链。视频作品返回空串。
+     *
+     * ★ 只在**图文**上取：视频作品的音轨已经在视频里，再单列一条音乐只会让用户多下一份。
+     * ★ 顶层 `video.play_addr` 在图文作品里常常就是这段 BGM（实测 uri 指向 `ies-music-hj/*.mp3`），
+     *   所以优先 `music.play_url`，取不到再回看 `video` 里那条音频地址。
+     * ★ 与动图同一条地址时丢弃：那条是「会动的那一半」，不是配乐。
+     */
+    private fun musicUrlOf(item: JSONObject, images: List<String>, motions: List<String>): String {
+        if (images.isEmpty()) return ""
+        val music = item.optObjectAny("music")
+        val direct = firstUrl(music?.optObjectAny("play_url", "playUrl")).orEmpty()
+        // 回看 video 里的音频地址：这里不能用 videoAddress（它专门**排除**音频），按同一组键自己挑一遍
+        val fallback = if (direct.isBlank()) {
+            item.optObjectAny("video")?.let { video ->
+                VIDEO_ADDRESS_KEYS.firstNotNullOfOrNull { key ->
+                    (firstUrl(video.optJSONObject(key)) ?: arraySrc(video.optJSONArray(key)))
+                        ?.takeIf { isAudioAddress(it) }
+                }
+            }.orEmpty()
+        } else {
+            ""
+        }
+        val url = direct.ifBlank { fallback }
+        if (url.isBlank() || motions.any { it == url }) return ""
+        return url
     }
 
     /**
@@ -571,11 +638,15 @@ object DouyinParser : VideoParser {
 
     /** 动图地址得是视频：BGM 的 mp3/m4a 和 `/ies-music/` 路径都不算 */
     private fun isVideoAddress(url: String): Boolean {
+        if (url.lowercase().startsWith("http").not()) return false
+        return isAudioAddress(url).not()
+    }
+
+    /** 音频地址：BGM 的 mp3/m4a/aac 与 `/ies-music/` 路径（抖音的音乐 CDN 全走这个前缀） */
+    private fun isAudioAddress(url: String): Boolean {
         val lower = url.lowercase()
         if (lower.startsWith("http").not()) return false
-        val audio = listOf(".mp3", ".m4a", ".aac", "ies-music", "/obj/ies-music")
-        if (audio.any { lower.contains(it) }) return false
-        return true
+        return AUDIO_MARKS.any { lower.contains(it) }
     }
 
     /** 把 `{url_list: [...]}` 形态的地址节点收进候选表（去重，保留第一次出现的顺序） */
@@ -669,6 +740,8 @@ object DouyinParser : VideoParser {
                     motionUrl = motion
                 )
             }
+            // 图文作品的配乐：单独列一行（视频作品不列，音轨本来就在视频里）
+            appendMusicMedia(medias, work.musicUrl, base, mediaHeaders)
         } else {
             medias += buildQualityMedias(work, mediaHeaders, base)
         }
@@ -739,6 +812,30 @@ object DouyinParser : VideoParser {
             )
         }
         return medias
+    }
+
+    /**
+     * 图文作品的 BGM 行（音频类条目）。
+     *
+     * ★ 放在图片之后：结果页顺序是「图片 → 会动的那一半（跟图片走）→ 配乐」，
+     *   用户一眼能对上这三份资源，也不至于把音乐误当成第二个视频。
+     * ★ 扩展名按真实音频给（mp3/m4a），否则下载器会按播放地址猜成 mp4。
+     */
+    private fun appendMusicMedia(
+        medias: MutableList<VideoMedia>,
+        musicUrl: String,
+        base: String,
+        headers: Map<String, String>
+    ) {
+        if (musicUrl.isBlank()) return
+        val ext = if (musicUrl.contains(".m4a")) "m4a" else "mp3"
+        medias += VideoMedia(
+            url = musicUrl,
+            kind = VideoMediaKind.AUDIO,
+            fileName = "${base}_音乐.$ext",
+            headers = headers,
+            quality = AppStrings.get(R.string.em_quality_music)
+        )
     }
 
     /** 媒体直链请求头：**抖音 App UA** + 抖音 Referer（与手机版下载器一致，浏览器 UA 常被 CDN 403） */
@@ -879,6 +976,8 @@ object DouyinParser : VideoParser {
         val cover: String,
         /** 与 [images] 一一对应的**动图资源**（Live Photo 的短视频）；没有动图时是等长的空串 */
         val motions: List<String> = emptyList(),
+        /** 图文作品的配乐（BGM）直链；页面没给时为空 */
+        val music: String = "",
         /** 详情接口里的文案原文（`desc`）；页面没给时为空，上层退回 [title] */
         val text: String = ""
     )
@@ -940,6 +1039,7 @@ object DouyinParser : VideoParser {
             video = video,
             cover = obj.optString("cover").takeIf { it != "null" }.orEmpty(),
             motions = motions,
+            music = obj.optString("music").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             text = obj.optString("desc").takeIf { it != "null" }.orEmpty()
         )
     }
@@ -969,6 +1069,8 @@ object DouyinParser : VideoParser {
                     motionUrl = motionUrl
                 )
             }
+            // 图文作品的配乐同样单列（桌面详情页给的三份资源里就有它）
+            appendMusicMedia(medias, payload.music, base, mediaHeaders)
         } else {
             medias += VideoMedia(
                 url = payload.video,
@@ -1293,6 +1395,17 @@ object DouyinParser : VideoParser {
     }
 
     var d = hooked || ssr;
+    // 图文作品的配乐：详情里是 `music.play_url.url_list`；图片作品的 `video.play_addr`
+    // 常常就是这段 BGM，所以那条要过一遍音频特征判断，别把视频地址当音乐
+    var music = '';
+    if (d) {
+      var m = d.music || {};
+      music = firstSrc(m.play_url) || firstSrc(m.playUrl) || firstSrc(m.play_url_h264);
+      if (!music && d.video) {
+        var maybeAudio = firstSrc(d.video.play_addr) || firstSrc(d.video.playAddr) || '';
+        if (/ies-music|\.mp3|\.m4a|\.aac/i.test(maybeAudio)) music = maybeAudio;
+      }
+    }
     var author = '';
     if (d && d.author) author = d.author.nickname || d.author.unique_id || '';
     if (!author && d && d.authorInfo) author = d.authorInfo.nickname || d.authorInfo.nickName || '';
@@ -1323,6 +1436,7 @@ object DouyinParser : VideoParser {
       motions: motions,
       // DOM 里 <video> 播放器的地址：数据源里没有动图时才用（只敢配单图，见 DouyinMotionRules）
       domMotions: domMotions(),
+      music: music,
       src: src,
       motionCount: motionCount,
       // 诊断字段：没取到动图时靠它们定位（数据源、SSR 状态、图片项与 video 节点的字段名）

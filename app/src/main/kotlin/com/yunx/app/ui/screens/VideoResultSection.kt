@@ -144,8 +144,9 @@ fun VideoResultSection(
     val images = remember(result) {
         result.medias.filter { it.kind == VideoMediaKind.IMAGE && it.url.isNotBlank() }
     }
-    // 全是图片 = 图片笔记，走网格；只要含视频/音频就仍按行展示（清晰度/大小得用文字说明）
-    val isImageNote = images.isNotEmpty() && result.medias.none { it.kind != VideoMediaKind.IMAGE }
+    // 只有「图片 + 配乐」也算图片笔记：配乐是附加资源，不该把网格布局挤成列表
+    val isImageNote = images.isNotEmpty() &&
+        result.medias.none { it.kind == VideoMediaKind.VIDEO }
     // 多档清晰度（同一条视频有 1080P/720P/540P 几条）：底部主按钮要变成「下载最清晰的视频」
     val videoMedias = remember(result) { result.medias.filter { it.kind == VideoMediaKind.VIDEO } }
     val hasQualityChoices = videoMedias.size > 1

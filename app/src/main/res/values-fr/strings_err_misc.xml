@@ -52,6 +52,7 @@
     <!-- Libellés de qualité -->
     <string name="em_quality_original">Original</string>
     <string name="em_quality_motion">Image animée</string>
+    <string name="em_quality_music">Musique</string>
     <string name="em_quality_dash">%1$s (pistes séparées, fusionnées après le téléchargement)</string>
     <string name="em_quality_number">Qualité %1$d</string>
 

@@ -52,6 +52,7 @@
     <!-- Media quality labels -->
     <string name="em_quality_original">Original</string>
     <string name="em_quality_motion">Motion image</string>
+    <string name="em_quality_music">Music</string>
     <string name="em_quality_dash">%1$s (separate tracks, merged after download)</string>
     <string name="em_quality_number">Quality %1$d</string>
 

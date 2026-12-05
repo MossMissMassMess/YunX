@@ -224,8 +224,23 @@ object BilibiliParser : VideoParser {
                 apiHeaders(cookie),
                 AppStrings.get(R.string.em_what_bili_dash)
             )
-        }.getOrNull() ?: return null
-        val dash = json.optJSONObject("data")?.optJSONObject("dash") ?: return null
+        }.getOrNull() ?: run {
+            // 诊断：DASH 请求本身失败（超时/风控）时用户只会看到 720P，日志里要能看出是这一步没成
+            DiagnosticLog.warn(
+                DiagnosticLog.NETWORK,
+                "bili_dash_unavailable",
+                "DASH 请求失败，退回单文件：bvid=$bvid cid=$cid"
+            )
+            return null
+        }
+        val dash = json.optJSONObject("data")?.optJSONObject("dash") ?: run {
+            DiagnosticLog.warn(
+                DiagnosticLog.NETWORK,
+                "bili_dash_unavailable",
+                "DASH 响应没有 dash 字段：code=${json.optInt("code")} message=${json.optString("message")}"
+            )
+            return null
+        }
         val videos = dash.optJSONArray("video") ?: return null
         val audios = dash.optJSONArray("audio") ?: return null
 
@@ -246,6 +261,17 @@ object BilibiliParser : VideoParser {
             return null
         }
         val bestAudio = BilibiliDashRules.pickAudio(audioTracks) ?: return null
+        // 诊断：登录态下最高档不足 1080P（id 80）时把全部轨道打出来 —— 「原版能 1080P、这里只有 720P」
+        // 到底是账号权限、还是接口没给，看这一行就知道
+        if (bestVideo.id < 80) {
+            DiagnosticLog.warn(
+                DiagnosticLog.NETWORK,
+                "bili_dash_low",
+                "最高只拿到 id=${bestVideo.id}，全部视频轨=" +
+                    videoTracks.joinToString("|") { "${it.id}:${it.codecs.ifBlank { "?" }}" } +
+                    "，音频轨=" + audioTracks.joinToString("|") { "${it.id}:${it.codecs.ifBlank { "?" }}" }
+            )
+        }
         DiagnosticLog.warn(
             DiagnosticLog.NETWORK,
             "bili_dash_pick",
