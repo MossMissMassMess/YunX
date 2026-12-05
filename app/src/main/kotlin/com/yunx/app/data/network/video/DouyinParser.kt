@@ -102,6 +102,15 @@ object DouyinParser : VideoParser {
     private const val REFERER_WEB = "https://www.douyin.com/"
     private const val REFERER_IES = "https://www.iesdouyin.com/"
 
+    /** 动图 video 节点里地址字段的优先级（H.264 兼容性最好，iOS 相册对 H.265 支持参差） */
+    private val VIDEO_ADDRESS_KEYS = listOf(
+        "play_addr_h264", "playAddrH264",
+        "play_addr_256", "playAddr256",
+        "play_addr", "playAddr",
+        "play_api", "playApi",
+        "download_addr", "downloadAddr"
+    )
+
     // ------------------------------------------------------------------ 正则
 
     /** 短链（仓库层一般已经展开过，这里再兜一次，防止上层没展开/展开失败） */
@@ -255,7 +264,10 @@ object DouyinParser : VideoParser {
                 AppStrings.get(R.string.em_douyin_parse_failed)
             )
         }
-        val isNote = url.contains("/note/") || link.url.contains("/note/")
+        // `/slides/` 是图集/实况作品的分享路由：按 note 处理才能少撞一次分享页的壳页面
+        // （实测 slides 路由首响只是 acrawler 挑战页，note 路由带上前一次的 Cookie 就能拿到作品）
+        val isNote = url.contains("/note/") || url.contains("/slides/") ||
+            link.url.contains("/note/") || link.url.contains("/slides/")
         return Target(finalId, isNote, url)
     }
 
@@ -412,7 +424,7 @@ object DouyinParser : VideoParser {
      */
     private fun buildWork(item: JSONObject): Work? {
         val video = item.optJSONObject("video")
-        val images = item.optJSONArray("images")
+        val images = imagesOf(item)
         val candidates = LinkedHashMap<String, Candidate>()
 
         if (video != null) {
@@ -447,9 +459,8 @@ object DouyinParser : VideoParser {
                 val image = images.optJSONObject(i) ?: continue
                 val url = firstUrl(image) ?: continue
                 imageUrls += url
-                // 动图（Live Photo）的「会动的那一半」：images[].video.play_addr
-                val motion = firstUrl(image.optObjectAny("video", "videoInfo")?.optObjectAny("play_addr", "playAddr"))
-                motions += motion.orEmpty()
+                // 动图（实况图）的「会动的那一半」：各端点字段位置不一致，统一走 motionUrlOf
+                motions += motionUrlOf(image).orEmpty()
             }
         }
 
@@ -473,6 +484,98 @@ object DouyinParser : VideoParser {
             width = video?.optInt("width", 0) ?: 0,
             height = video?.optInt("height", 0) ?: 0
         )
+    }
+
+    /**
+     * 找图片列表：绝大多数端点是 `item.images`；少数形态把整组图包在 `image_post_info` 里
+     * （`item.image_post_info.images`）。返回 null 表示这条作品不是图文。
+     */
+    private fun imagesOf(item: JSONObject): JSONArray? =
+        item.optArrayAny("images", "imageList")
+            ?: item.optObjectAny("image_post_info", "imagePostInfo")
+                ?.optArrayAny("images", "image_list", "imageList")
+
+    /**
+     * 取一张图对应的动图（实况图）直链；这张图不是实况图时返回 null。
+     *
+     * 字段位置在各端点上并不统一（实测遇到的形态 + 用户反馈过的形态都列在下面），所以逐个试：
+     * 1. 网页/分享页接口：`images[].video.play_addr.url_list`（上游 PR #202 也是取这一处）；
+     * 2. SSR 形态：`images[].video.playAddr` 是 `[{src: "..."}]` 数组，没有 `url_list`；
+     * 3. 旧版本字段：地址直接挂在图片项上（`video_play_addr` / `video_download_addr`）；
+     * 4. 嵌套形态：`images[].image_post_info.images[].video`、`images[].image_list[].video`。
+     *
+     * ★ 先在图片项这一层找，再下钻一层嵌套 —— 顺序不能反：有些作品两种形态同时存在，
+     *   图片项上的 `video` 才是这张图自己的。
+     */
+    private fun motionUrlOf(image: JSONObject): String? {
+        videoAddress(image.optObjectAny("video", "videoInfo"))?.let { return it }
+        videoAddress(
+            image.optObjectAny(
+                "video_play_addr", "videoPlayAddr", "video_download_addr", "videoDownloadAddr"
+            )
+        )?.let { return it }
+        for (entry in nestedImageEntries(image)) {
+            videoAddress(entry.optObjectAny("video", "videoInfo"))?.let { return it }
+            videoAddress(
+                entry.optObjectAny(
+                    "video_play_addr", "videoPlayAddr", "video_download_addr", "videoDownloadAddr"
+                )
+            )?.let { return it }
+        }
+        return null
+    }
+
+    /** 嵌套形态里的图片项（`image_post_info.images` / `image_list`），取不到时是空列表 */
+    private fun nestedImageEntries(image: JSONObject): List<JSONObject> {
+        val entries = mutableListOf<JSONObject>()
+        val holders = listOfNotNull(
+            image.optJSONObject("image_post_info"),
+            image.optJSONObject("imagePostInfo")
+        )
+        for (holder in holders) {
+            val list = holder.optArrayAny("images", "image_list", "imageList") ?: continue
+            for (i in 0 until list.length()) list.optJSONObject(i)?.let(entries::add)
+        }
+        for (key in listOf("image_list", "imageList")) {
+            val list = image.optJSONArray(key) ?: continue
+            for (i in 0 until list.length()) list.optJSONObject(i)?.let(entries::add)
+        }
+        return entries
+    }
+
+    /**
+     * 从一个 video 节点里挑一条直链，按兼容性排序：H.264 → 256 档 → 默认 → 下载地址。
+     *
+     * 兼容两种形态：`{url_list: [...]}`（接口）与 `[{src: "..."}]`（网页 SSR）。
+     * ★ 音频地址一律跳过：图文作品的顶层 `video` 是 BGM 的 mp3，混进来会下出一段音乐。
+     */
+    private fun videoAddress(node: JSONObject?): String? {
+        if (node == null) return null
+        for (key in VIDEO_ADDRESS_KEYS) {
+            firstUrl(node.optJSONObject(key))?.let { if (isVideoAddress(it)) return it }
+            arraySrc(node.optJSONArray(key))?.let { if (isVideoAddress(it)) return it }
+        }
+        return null
+    }
+
+    /** SSR 的 `playAddr: [{src: "..."}]` 形态 */
+    private fun arraySrc(list: JSONArray?): String? {
+        if (list == null) return null
+        for (i in 0 until list.length()) {
+            val entry = list.optJSONObject(i) ?: continue
+            val src = entry.optStringAny("src", "url")
+            if (src.isNotBlank()) return src
+        }
+        return null
+    }
+
+    /** 动图地址得是视频：BGM 的 mp3/m4a 和 `/ies-music/` 路径都不算 */
+    private fun isVideoAddress(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.startsWith("http").not()) return false
+        val audio = listOf(".mp3", ".m4a", ".aac", "ies-music", "/obj/ies-music")
+        if (audio.any { lower.contains(it) }) return false
+        return true
     }
 
     /** 把 `{url_list: [...]}` 形态的地址节点收进候选表（去重，保留第一次出现的顺序） */
@@ -808,12 +911,21 @@ object DouyinParser : VideoParser {
         }
         // 图片与动图资源由脚本**成对**产出（同一个数据源、下标一致）
         val images = obj.optJSONArray("images")?.toStringList().orEmpty()
-        val motions = obj.optJSONArray("motions")?.toStringList().orEmpty()
+        val rawMotions = obj.optJSONArray("motions")?.toStringList().orEmpty()
+        val domMotions = obj.optJSONArray("domMotions")?.toStringList().orEmpty()
+        // 数据源里没有动图、但页面里正好挂着一个 <video> 时用它兜底（多图轮播不配，见 DouyinMotionRules）
+        val motions = DouyinMotionRules.mergeDomMotions(images.size, rawMotions, domMotions)
+        if (rawMotions.none { it.isNotBlank() } && motions.any { it.isNotBlank() }) {
+            DiagnosticLog.warn(
+                DiagnosticLog.NETWORK, "douyin_webview_dom_motion",
+                "数据源没有动图地址，用页面 <video> 的 currentSrc 兜底：images=${images.size}"
+            )
+        }
         // 诊断：用了哪个数据源、拿到几张图/几张动图、SSR 状态、首项字段名 —— 排查「为什么没有动图」全靠这一行
         DiagnosticLog.warn(
             DiagnosticLog.NETWORK, "douyin_webview_media",
             "src=${obj.optString("src")} images=${images.size} motions=${obj.optString("motionCount")} " +
-                "ssr=${obj.optString("ssr")} imgKeys=${obj.optString("imgKeys")} " +
+                "domMotions=${domMotions.size} ssr=${obj.optString("ssr")} imgKeys=${obj.optString("imgKeys")} " +
                 "videoKeys=${obj.optString("videoKeys")}"
         )
         val video = obj.optString("video").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
@@ -992,23 +1104,82 @@ object DouyinParser : VideoParser {
       return keys.join(',');
     }
 
-    // 动图资源：每张图各自的短视频（Live Photo 的「会动的那一半」）。两种数据源形态不同：
+    // 动图资源：每张图各自的短视频（实况图的「会动的那一半」）。字段位置各端点不一样：
     // - 网页 SSR：`video.playAddr` 是 [{src: '...'}]
     // - 接口 JSON（XHR 钩子）：`video.play_addr` 是 {uri, url_list: [...]}（snake_case）
-    function motionUrl(item) {
-      if (!item) return '';
-      var v = item.video;
-      if (!v) return '';
-      var direct = firstUrl(v.playAddr) || firstUrl(v.play_addr)
-          || firstUrl(v.playApi) || firstUrl(v.play_addr_h264)
-          || firstUrl(v.downloadAddr) || firstUrl(v.download_addr);
+    // - 旧字段：地址直接挂在图片项上（video_play_addr / video_download_addr）
+    // - 嵌套：image_post_info.images[].video、image_list[].video
+    function firstSrc(node) {
+      if (!node) return '';
+      var direct = firstUrl(node);
       if (direct) return direct;
-      var list = v.playAddr || v.play_addr || null;
-      if (list && list.length) {
-        var first = list[0];
-        if (first) return String(first.src || first.url || '');
+      if (node.length) {
+        for (var i = 0; i < node.length; i++) {
+          var e = node[i];
+          if (e && (e.src || e.url)) return String(e.src || e.url);
+        }
       }
       return '';
+    }
+
+    // 音频不算动图：图文作品的 BGM 也是 mp3，混进来会下出一段音乐
+    function videoSrc(v) {
+      if (!v || typeof v !== 'object') return '';
+      var keys = ['play_addr_h264', 'playAddrH264', 'play_addr_256', 'playAddr256',
+                  'play_addr', 'playAddr', 'play_api', 'playApi',
+                  'download_addr', 'downloadAddr'];
+      for (var k = 0; k < keys.length; k++) {
+        var url = firstSrc(v[keys[k]]);
+        if (!url) continue;
+        var low = url.toLowerCase();
+        if (low.indexOf('ies-music') >= 0) continue;
+        if (low.indexOf('.mp3') >= 0 || low.indexOf('.m4a') >= 0 || low.indexOf('.aac') >= 0) continue;
+        return url;
+      }
+      return '';
+    }
+
+    function nestedImages(item) {
+      var out = [];
+      var holders = [item.image_post_info, item.imagePostInfo];
+      for (var h = 0; h < holders.length; h++) {
+        var holder = holders[h];
+        if (!holder) continue;
+        var list = holder.images || holder.image_list || holder.imageList;
+        if (list && list.length) {
+          for (var i = 0; i < list.length; i++) if (list[i]) out.push(list[i]);
+        }
+      }
+      return out;
+    }
+
+    function motionUrl(item) {
+      if (!item) return '';
+      var direct = videoSrc(item.video) || videoSrc(item.videoInfo)
+          || videoSrc(item.video_play_addr) || videoSrc(item.videoPlayAddr)
+          || videoSrc(item.video_download_addr) || videoSrc(item.videoDownloadAddr);
+      if (direct) return direct;
+      var nested = nestedImages(item);
+      for (var i = 0; i < nested.length; i++) {
+        var url = videoSrc(nested[i].video) || videoSrc(nested[i].videoInfo)
+            || videoSrc(nested[i].video_play_addr) || videoSrc(nested[i].videoDownloadAddr);
+        if (url) return url;
+      }
+      return '';
+    }
+
+    // DOM 兜底：页面里的 <video> 播放器。实况图「接口里没有地址、播放器初始化后才挂上」
+    // 这种情况只有这里拿得到；blob: 是 MSE 的假地址，跳过。
+    function domMotions() {
+      var out = [];
+      var videos = document.querySelectorAll('video');
+      for (var i = 0; i < videos.length; i++) {
+        var src = videos[i].currentSrc || videos[i].src || '';
+        if (!src || src.indexOf('blob:') === 0) continue;
+        if (src.indexOf('douyinvod') < 0 && src.indexOf('/video/tos/') < 0) continue;
+        if (out.indexOf(src) < 0) out.push(src);
+      }
+      return out;
     }
 
     // 钩子那份详情（视频/图文页页面自己会请求 aweme/v1/web/aweme/detail）
@@ -1150,6 +1321,8 @@ object DouyinParser : VideoParser {
       video: video,
       images: images,
       motions: motions,
+      // DOM 里 <video> 播放器的地址：数据源里没有动图时才用（只敢配单图，见 DouyinMotionRules）
+      domMotions: domMotions(),
       src: src,
       motionCount: motionCount,
       // 诊断字段：没取到动图时靠它们定位（数据源、SSR 状态、图片项与 video 节点的字段名）
@@ -1167,7 +1340,11 @@ object DouyinParser : VideoParser {
     /** 作品页类型（`note` = 图文 / `video` = 视频）：其它形态（slides/弹层 id）都先按 `video` 打开 —— */
     /** 抖音会自己 302 到真正的作品页（图文/动图落到 `/note/<id>`），详情统一从 SSR 取数。 */
     private fun pathType(link: DetectedVideoLink): String =
-        if (TYPE_REGEX.find(link.url)?.groupValues?.getOrNull(1) == "note") "note" else "video"
+        when (TYPE_REGEX.find(link.url)?.groupValues?.getOrNull(1)) {
+            // 图集/实况作品的分享路由是 /slides/，它和 /note/ 一样要按图文打开
+            "note", "slides" -> "note"
+            else -> "video"
+        }
 
     /** 老的分享页地址（仅回退路线用；主路线直接打开 `www.douyin.com/{type}/{id}`） */
     private fun buildShareUrl(link: DetectedVideoLink): String =
