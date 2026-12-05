@@ -205,7 +205,10 @@ object DouyinParser : VideoParser {
         val images: List<String> = emptyList(),
         /** 与 [images] 一一对应的动图资源（Live Photo）；没有动图时是等长的空串 */
         val motions: List<String> = emptyList(),
-        val videos: List<Candidate> = emptyList()
+        val videos: List<Candidate> = emptyList(),
+        /** 源视频宽高：决定清晰度阶梯从哪一档开始（1080 的源就别去问 4k） */
+        val width: Int = 0,
+        val height: Int = 0
     )
 
     /** 一次解析链的结果：要么拿到作品，要么带上最后一次失败原因 */
@@ -466,7 +469,9 @@ object DouyinParser : VideoParser {
             createTime = item.optLongAny("create_time", "createTime"),
             images = imageUrls,
             motions = motions,
-            videos = candidates.values.toList()
+            videos = candidates.values.toList(),
+            width = video?.optInt("width", 0) ?: 0,
+            height = video?.optInt("height", 0) ?: 0
         )
     }
 
@@ -562,16 +567,7 @@ object DouyinParser : VideoParser {
                 )
             }
         } else {
-            val best = work.videos.firstOrNull()
-            if (best != null) {
-                medias += VideoMedia(
-                    url = best.url,
-                    kind = VideoMediaKind.VIDEO,
-                    fileName = "$base.mp4",
-                    size = probeSize(best.url, mediaHeaders),
-                    headers = mediaHeaders
-                )
-            }
+            medias += buildQualityMedias(work, mediaHeaders, base)
         }
         if (medias.isEmpty()) {
             throw VideoParseException(
@@ -591,6 +587,55 @@ object DouyinParser : VideoParser {
             url = target.finalUrl,
             medias = medias
         )
+    }
+
+    /**
+     * 视频作品的清晰度条目：方案 B（按 ratio 阶梯探测）+ 方案 D（探到的档位都列出来让用户挑）。
+     *
+     * 流程：页面直链 → 按源高度定起点 → 从高到低逐档改写 `ratio=` 后各探一次 `Range: bytes=0-1`。
+     * 探到真实大小就收一条；**第一条（最高档）就是「用户没选清晰度」时的默认档**。用大小去重：
+     * 超过源分辨率的档位会被服务端封顶到同一份转码（实测 `4k` 与 `1080p` 字节数完全相同），
+     * 重复的只留高一档，免得列表里出现两条一模一样的。
+     *
+     * 一档都没探成功（CDN 不通，或直链是成品 mp4 而不是 play 端点）时退回页面给的直链，
+     * 与加阶梯之前的行为一致 —— 让探测失败拖垮整个解析是不划算的。
+     */
+    private suspend fun buildQualityMedias(
+        work: Work,
+        headers: Map<String, String>,
+        base: String
+    ): List<VideoMedia> {
+        val playUrl = work.videos.firstOrNull()?.url ?: return emptyList()
+        val medias = mutableListOf<VideoMedia>()
+        if (DouyinQuality.supportsRatio(playUrl)) {
+            val seenSizes = mutableSetOf<Long>()
+            for (ratio in DouyinQuality.ladder(work.height)) {
+                val url = DouyinQuality.withRatio(playUrl, ratio)
+                val size = probeSize(url, headers)
+                if (size <= 0L) continue
+                if (!seenSizes.add(size)) continue
+                val label = DouyinQuality.label(ratio)
+                medias += VideoMedia(
+                    url = url,
+                    kind = VideoMediaKind.VIDEO,
+                    // 多档一起下载时文件名不能撞：默认档沿用标题，其余档带清晰度后缀
+                    fileName = if (medias.isEmpty()) "$base.mp4" else "${base}_$label.mp4",
+                    size = size,
+                    headers = headers,
+                    quality = label
+                )
+            }
+        }
+        if (medias.isEmpty()) {
+            medias += VideoMedia(
+                url = playUrl,
+                kind = VideoMediaKind.VIDEO,
+                fileName = "$base.mp4",
+                size = probeSize(playUrl, headers),
+                headers = headers
+            )
+        }
+        return medias
     }
 
     /** 媒体直链请求头：**抖音 App UA** + 抖音 Referer（与手机版下载器一致，浏览器 UA 常被 CDN 403） */
