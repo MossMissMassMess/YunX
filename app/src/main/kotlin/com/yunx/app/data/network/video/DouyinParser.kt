@@ -372,6 +372,9 @@ object DouyinParser : VideoParser {
         if (work.images.isEmpty()) return work
         val hasMotion = work.motions.any { it.isNotBlank() }
         if (hasMotion && work.musicUrl.isNotBlank()) return work
+        // 只补「明显没解析全」的情况：HTTP 只拿到一张图（就是反馈里的「只有封面 + 音频」）。
+        // 正常的 30 张图图集缺动图是数据源本身就没有，再开一次 WebView 只会白等 25–40 秒。
+        if (work.images.size > 1) return work
         val payload = fetchViaWebView(link) ?: return work
         val motions = when {
             hasMotion -> work.motions

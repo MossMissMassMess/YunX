@@ -91,6 +91,11 @@ object BilibiliParser : VideoParser {
     }
 
     override suspend fun parse(link: DetectedVideoLink, cookie: String): VideoParseResult {
+        // 诊断：1080P 及以上需要登录态，先记下这次到底带没带 Cookie
+        DiagnosticLog.warn(
+            DiagnosticLog.NETWORK, "bili_parse",
+            "id=${link.id} cookie=${cookie.length}B sessdata=${cookie.contains("SESSDATA")}"
+        )
         val viewUrl = if (link.id.startsWith("BV", ignoreCase = true)) {
             "$VIEW_URL?bvid=${link.id}"
         } else {
