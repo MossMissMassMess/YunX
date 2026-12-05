@@ -214,6 +214,9 @@ fun VideoResultSection(
                             selectedUrls = selectedUrls + media.url
                         },
                         onDownloadImage = requestDownload,
+                        // 图文作品的配乐：网格里只放图片，音乐单独一条挂在网格下面
+                        audio = result.medias.filter { it.kind == VideoMediaKind.AUDIO },
+                        onDownloadAudio = onDownloadAudio,
                         modifier = Modifier.weight(1f)
                     )
                 } else {
@@ -414,6 +417,8 @@ private fun ImageNoteContent(
     onToggleSelect: (VideoMedia) -> Unit,
     onEnterSelection: (VideoMedia) -> Unit,
     onDownloadImage: (VideoMedia) -> Unit,
+    audio: List<VideoMedia> = emptyList(),
+    onDownloadAudio: (VideoMedia) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val pageCount = (images.size + IMAGE_PAGE_SIZE - 1) / IMAGE_PAGE_SIZE
@@ -468,6 +473,42 @@ private fun ImageNoteContent(
                 )
             }
         }
+        // 图文作品的配乐：网格里只放图片，配乐单独一条挂在下面，下载入口不会丢
+        audio.forEach { media ->
+            MusicGroupRow(media = media, onDownload = { onDownloadAudio(media) })
+        }
+    }
+}
+
+/** 图文作品底部的配乐行：音符图标 + 「音乐」+ 大小 + 下载 */
+@Composable
+private fun MusicGroupRow(media: VideoMedia, onDownload: () -> Unit) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        )
+    ) {
+        ListItem(
+            leadingContent = {
+                Icon(
+                    imageVector = Icons.Outlined.MusicNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            headlineContent = { Text(stringResource(R.string.sh_media_audio)) },
+            supportingContent = if (media.size > 0) {
+                { Text(formatSize(media.size)) }
+            } else {
+                null
+            },
+            trailingContent = {
+                TextButton(onClick = onDownload) { Text(stringResource(R.string.sh_download)) }
+            }
+        )
     }
 }
 
