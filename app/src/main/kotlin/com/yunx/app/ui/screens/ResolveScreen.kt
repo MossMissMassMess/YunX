@@ -392,6 +392,8 @@ fun ResolveScreen(
                     onDownloadAudio = { viewModel.downloadVideoAudio(it) },
                     onDownloadAll = { viewModel.downloadAllVideoMedia() },
                     onDownloadSelected = { viewModel.downloadVideoMedias(it) },
+                    onDownloadBest = { viewModel.downloadBestVideoMedia() },
+                    onDownloadMotionAsVideo = { viewModel.downloadMotionAsVideo(it) },
                     onBack = { viewModel.backToInput() }
                 )
                 else -> ResolveInputContent(

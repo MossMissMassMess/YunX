@@ -1097,6 +1097,51 @@ class ResolveViewModel(
     }
 
     /**
+     * 「下载最清晰的视频」：取第一条 VIDEO。
+     *
+     * 解析器给出的多档直链是**按清晰度从高到低**排的（抖音：1080P → 720P → 540P；
+     * B 站：按 quality 标签），所以「第一条」就是默认档 —— 用户不挑清晰度时走的就是它。
+     * 单档结果也走这里（文案变「下载视频」），保证新旧结果都有明确的主按钮。
+     */
+    fun downloadBestVideoMedia() {
+        val result = (uiState as? ResolveUiState.Video)?.result ?: return
+        val best = result.medias.firstOrNull { it.kind == VideoMediaKind.VIDEO } ?: return
+        downloadVideoMedia(best)
+    }
+
+    /**
+     * 动图的「转成视频」：只下动图那一路 mp4，不做实况照片合成。
+     *
+     * 与 [downloadVideoMedia] 的区别只在「下哪条 URL、产物是什么」：
+     * 前者带 `motionUrl` 走 MotionPhotoWriter 合成一张 .jpg；这里直接把 `motionUrl` 当普通视频入队，
+     * 产物是能直接播放/投稿的 .mp4。没有动图资源时退回静帧，避免按钮点了没反应。
+     */
+    fun downloadMotionAsVideo(media: VideoMedia) {
+        val result = (uiState as? ResolveUiState.Video)?.result ?: return
+        if (media.motionUrl.isBlank()) {
+            downloadVideoMedia(media)
+            return
+        }
+        viewModelScope.launch {
+            val index = result.medias.indexOf(media).takeIf { it >= 0 }?.plus(1) ?: 1
+            val base = DownloadPathPolicy.sanitizeName(result.title).take(40).ifBlank { "douyin" }
+            try {
+                downloadManager.enqueue(
+                    url = media.motionUrl,
+                    fileName = "${base}_${index}_动图.mp4",
+                    headers = media.headers,
+                    platform = DownloadPlatform.VIDEO
+                )
+                downloadStarted = true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                downloadError = AppStrings.get(R.string.rs_add_download_failed)
+            }
+        }
+    }
+
+    /**
      * 批量下载一组媒体（图集的「全部下载」/多选后的「下载所选」共用）。
      *
      * ★ **多张时文件名带「作品标题/」前缀**：下载页是按 `fileName` 里的 `/` 把任务收纳成**可折叠的
