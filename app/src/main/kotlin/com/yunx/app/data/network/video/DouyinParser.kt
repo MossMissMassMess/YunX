@@ -529,7 +529,7 @@ object DouyinParser : VideoParser {
      * 取图文作品的背景音乐（BGM）直链。视频作品返回空串。
      *
      * ★ 只在**图文**上取：视频作品的音轨已经在视频里，再单列一条音乐只会让用户多下一份。
-     * ★ 顶层 `video.play_addr` 在图文作品里常常就是这段 BGM（实测 uri 指向 `ies-music-hj/*.mp3`），
+     * ★ 顶层 `video.play_addr` 在图文作品里常常就是这段 BGM（实测 uri 落在 ies-music-hj 目录下、后缀 mp3），
      *   所以优先 `music.play_url`，取不到再回看 `video` 里那条音频地址。
      * ★ 与动图同一条地址时丢弃：那条是「会动的那一半」，不是配乐。
      */
