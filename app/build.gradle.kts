@@ -53,8 +53,10 @@ android {
         // 原因与实测证据见 Agent.md §3.11，勿降回 23。
         minSdk = 24
         targetSdk = 34
-        versionCode = 19
-        versionName = "1.3.5"
+        // ★ 版本号口径：与上游「云析 1.3.1」保持一致（后续改动都在 1.3.1 上迭代），
+        //   versionCode 只增不减，否则装过旧包的机器无法覆盖安装。
+        versionCode = 20
+        versionName = "1.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

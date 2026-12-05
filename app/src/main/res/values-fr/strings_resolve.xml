@@ -247,4 +247,13 @@
     <string name="rs_category_image">Images</string>
     <string name="rs_category_archive">Archives</string>
     <string name="rs_category_other">Autre</string>
+
+    <!-- Historique des analyses (entrée en haut à droite + page d\'historique) -->
+    <string name="rs_history_entry">Historique des analyses</string>
+    <string name="rs_history_title">Historique</string>
+    <string name="rs_history_clear">Effacer</string>
+    <string name="rs_history_clear_title">Effacer l\'historique ?</string>
+    <string name="rs_history_clear_message">Seule cette liste est effacée. Les favoris et les fichiers téléchargés ne sont pas concernés.</string>
+    <string name="rs_history_empty">Aucun historique pour l\'instant. Les liens analysés apparaîtront ici.</string>
+    <string name="rs_history_delete">Supprimer cette entrée</string>
 </resources>

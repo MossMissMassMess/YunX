@@ -248,4 +248,13 @@
     <string name="rs_category_image">图片</string>
     <string name="rs_category_archive">压缩包</string>
     <string name="rs_category_other">其他</string>
+
+    <!-- 解析历史（右上角入口 + 历史页） -->
+    <string name="rs_history_entry">解析历史</string>
+    <string name="rs_history_title">历史记录</string>
+    <string name="rs_history_clear">清空</string>
+    <string name="rs_history_clear_title">清空历史记录？</string>
+    <string name="rs_history_clear_message">只清空这份列表，收藏和已下载的文件都不受影响。</string>
+    <string name="rs_history_empty">还没有历史记录，解析过的链接会留在这里。</string>
+    <string name="rs_history_delete">删除这条记录</string>
 </resources>

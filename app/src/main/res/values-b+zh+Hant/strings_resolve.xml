@@ -247,4 +247,13 @@
     <string name="rs_category_image">圖片</string>
     <string name="rs_category_archive">壓縮檔</string>
     <string name="rs_category_other">其他</string>
+
+    <!-- 解析歷史（右上角入口 + 歷史頁） -->
+    <string name="rs_history_entry">解析歷史</string>
+    <string name="rs_history_title">歷史記錄</string>
+    <string name="rs_history_clear">清空</string>
+    <string name="rs_history_clear_title">清空歷史記錄？</string>
+    <string name="rs_history_clear_message">只清空這份清單，收藏與已下載的檔案都不受影響。</string>
+    <string name="rs_history_empty">還沒有歷史記錄，解析過的連結會留在這裡。</string>
+    <string name="rs_history_delete">刪除這條記錄</string>
 </resources>

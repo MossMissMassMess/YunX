@@ -104,6 +104,7 @@ import com.yunx.app.data.network.GitHubLinkParser
 import com.yunx.app.data.network.ShareLinkParser
 import com.yunx.app.data.network.SharePlatform
 import com.yunx.app.data.network.video.VideoLinkParser
+import com.yunx.app.data.prefs.ResolveHistoryStore
 import com.yunx.app.ui.SnackbarController
 import com.mikepenz.markdown.m3.Markdown
 import com.yunx.app.ui.components.FileNameText
@@ -194,6 +195,8 @@ fun ResolveScreen(
         link = text
         pwd = parsedPwd.orEmpty()
         pwdEdited = true
+        // 从分享 / 深链接进来：也留一条历史（用户之后可以在这里找回）
+        ResolveHistoryStore.record(context, text)
         viewModel.startVideoResolve(text, parsedPwd)
         onIncomingLinkConsumed()
     }
@@ -419,6 +422,8 @@ fun ResolveScreen(
                         link = bookmark.link
                         pwd = bookmark.pwd
                         pwdEdited = true
+                        // 记进解析历史：快捷方式也是"刚才用过的链接"
+                        ResolveHistoryStore.record(context, bookmark.link)
                         // GitHub 收藏（收藏时存的仓库链接）不走网盘解析
                         val github = GitHubLinkParser.parse(bookmark.link)
                         if (github != null) {
@@ -483,6 +488,8 @@ fun ResolveScreen(
                         pwd = parsedPwd.orEmpty()
                         pwdEdited = true
                         clipboardSuggestion = null
+                        // 剪贴板里识别出来的链接也算"用户粘过的内容"，同样进历史
+                        ResolveHistoryStore.record(context, suggestion)
                         // 统一入口：先试视频、再试 GitHub、最后网盘
                         viewModel.startVideoResolve(suggestion, parsedPwd)
                     },
@@ -546,6 +553,8 @@ private fun ResolveInputContent(
     onRemoveShortcut: (BookmarkEntity) -> Unit
 ) {
     val isLoading = state is ResolveUiState.Loading
+    // 历史记录要落盘，需要 Context；本页只在「开始解析」时记一条
+    val context = LocalContext.current
 
     Column(
         modifier = Modifier
@@ -599,6 +608,7 @@ private fun ResolveInputContent(
         Button(
             onClick = {
                 // 统一入口：先试视频、再试 GitHub / 网盘（分流在 ViewModel 内完成）
+                ResolveHistoryStore.record(context, link)
                 viewModel.startVideoResolve(link, pwd)
             },
             modifier = Modifier

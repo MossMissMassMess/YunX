@@ -247,4 +247,13 @@
     <string name="rs_category_image">Images</string>
     <string name="rs_category_archive">Archives</string>
     <string name="rs_category_other">Other</string>
+
+    <!-- Resolve history (top-right entry + history page) -->
+    <string name="rs_history_entry">Resolve history</string>
+    <string name="rs_history_title">History</string>
+    <string name="rs_history_clear">Clear</string>
+    <string name="rs_history_clear_title">Clear history?</string>
+    <string name="rs_history_clear_message">Only this list is cleared. Bookmarks and downloaded files are not affected.</string>
+    <string name="rs_history_empty">No history yet. Links you resolve will show up here.</string>
+    <string name="rs_history_delete">Delete this entry</string>
 </resources>

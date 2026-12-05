@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.Campaign
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -113,6 +114,7 @@ import com.yunx.app.data.network.C139DeviceInfo
 import com.yunx.app.data.network.GitHubApi
 import com.yunx.app.data.network.GitHubLinkParser
 import com.yunx.app.data.network.GitHubTokenStore
+import com.yunx.app.data.prefs.ResolveHistoryStore
 import com.yunx.app.data.network.GuangYaApi
 import com.yunx.app.data.network.ILanzouApi
 import com.yunx.app.data.network.LanzouApi
@@ -178,6 +180,7 @@ import com.yunx.app.ui.screens.LinkOpenScreen
 import com.yunx.app.ui.screens.MultiAccountDownloadScreen
 import com.yunx.app.ui.screens.NetworkUpdateScreen
 import com.yunx.app.ui.screens.OnboardingScreen
+import com.yunx.app.ui.screens.ResolveHistoryScreen
 import com.yunx.app.ui.screens.ResolveScreen
 import com.yunx.app.ui.screens.SettingsScreen
 import com.yunx.app.ui.screens.SupportScreen
@@ -254,6 +257,9 @@ internal const val OVERLAY_KEY_DOWNLOAD_SETTINGS = "overlay-download-settings"
 /** 网络与更新页：从设置页「网络与更新」那一行进入，整行长成整页 */
 internal const val OVERLAY_KEY_NETWORK_UPDATE = "overlay-network-update"
 
+/** 解析历史页：源是解析页顶栏那个历史图标（与收藏页同一手法 —— 图标本身当"源"，长成整页） */
+internal const val OVERLAY_KEY_RESOLVE_HISTORY = "overlay-resolve-history"
+
 /**
  * 主页框架：
  * - 顶部可折叠标题（MediumFlexibleTopAppBar，Expressive 柔性顶栏），切换 Tab 时标题文字随 Tab 变化，折叠状态不受影响；
@@ -323,6 +329,12 @@ fun MainScreen(
     var showDownloadSettings by rememberSaveable { mutableStateOf(false) }
     var showNetworkUpdate by rememberSaveable { mutableStateOf(false) }
     var showBookmarks by rememberSaveable { mutableStateOf(false) }
+    var showResolveHistory by rememberSaveable { mutableStateOf(false) }
+    /**
+     * 历史页里点了一条 → 交给解析页当"外部进来的文本"处理（与深链接同一条通路）：
+     * 复用 incomingLink 的 LaunchedEffect，解析页自己会填输入框并直接发起解析。
+     */
+    var historyPrefill by rememberSaveable { mutableStateOf<String?>(null) }
     var showGopeed by rememberSaveable { mutableStateOf(false) }
     var showAnnouncements by rememberSaveable { mutableStateOf(false) }
     /** 启动公告弹窗点「查看详情」时带进去的公告 id（null = 从图标进来先看列表） */
@@ -1077,6 +1089,7 @@ fun MainScreen(
         showDownloadSettings -> OVERLAY_KEY_DOWNLOAD_SETTINGS
         showNetworkUpdate -> OVERLAY_KEY_NETWORK_UPDATE
         showBookmarks -> OVERLAY_KEY_BOOKMARKS
+        showResolveHistory -> OVERLAY_KEY_RESOLVE_HISTORY
         showGopeed -> OVERLAY_KEY_GOPEED
         showAnnouncements -> OVERLAY_KEY_ANNOUNCEMENTS
         else -> null
@@ -1219,6 +1232,20 @@ fun MainScreen(
                             }
                             // 解析页标题右上角：收藏网盘链接入口
                             if (currentTab == MainTab.Resolve) {
+                                // 解析历史：与收藏图标同尺寸、同手法（图标本身当"源"，长成整页），
+                                // 排在收藏左侧 —— 收藏是"长期资产"，历史是"临时记录"，历史靠里更符合主次
+                                IconButton(
+                                    onClick = { showResolveHistory = true },
+                                    modifier = Modifier.sharedBounds(
+                                        rememberSharedContentState(OVERLAY_KEY_RESOLVE_HISTORY),
+                                        animatedVisibilityScope = sourceScope
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.History,
+                                        contentDescription = stringResource(R.string.rs_history_entry)
+                                    )
+                                }
                                 IconButton(
                                     onClick = { showBookmarks = true },
                                     // ★ 收藏页就是从这个图标进来的：图标本身当"源"，用同一个 key 做容器变换，
@@ -1291,8 +1318,16 @@ fun MainScreen(
                                     bookmarkViewModel = bookmarkViewModel,
                                     onOpenBookmarks = { showBookmarks = true },
                                     // 深链接 / 分享进来的链接：解析页填进输入框并自动发起解析
-                                    incomingLink = incomingLink,
-                                    onIncomingLinkConsumed = onIncomingLinkConsumed
+                                    // 深链接 / 分享进来的链接：解析页填进输入框并自动发起解析；
+                                    // 历史页点选的那条走同一条通路（historyPrefill 优先，用完即清）
+                                    incomingLink = historyPrefill ?: incomingLink,
+                                    onIncomingLinkConsumed = {
+                                        if (historyPrefill != null) {
+                                            historyPrefill = null
+                                        } else {
+                                            onIncomingLinkConsumed()
+                                        }
+                                    }
                                 )
                                 MainTab.Drive -> DriveScreen(
                                     scrollBehavior = scrollBehavior,
@@ -1576,6 +1611,29 @@ fun MainScreen(
                                 onBack = { showNetworkUpdate = false }
                             )
                             OVERLAY_KEY_GOPEED -> DownloadEngineScreen(onBack = { showGopeed = false })
+                            OVERLAY_KEY_RESOLVE_HISTORY -> {
+                                // 打开时读一次即可：解析页在别的情况下新增的记录，下次进来会重新读
+                                var entries by remember {
+                                    mutableStateOf(ResolveHistoryStore.load(context))
+                                }
+                                ResolveHistoryScreen(
+                                    entries = entries,
+                                    onBack = { showResolveHistory = false },
+                                    onPick = { text ->
+                                        // 收起历史页、切回解析页，把这条文本当"外部进来的链接"交给解析页
+                                        showResolveHistory = false
+                                        currentTab = MainTab.Resolve
+                                        historyPrefill = text
+                                    },
+                                    onDelete = { text ->
+                                        entries = ResolveHistoryStore.remove(context, text)
+                                    },
+                                    onClearAll = {
+                                        ResolveHistoryStore.clear(context)
+                                        entries = emptyList()
+                                    }
+                                )
+                            }
                             OVERLAY_KEY_ANNOUNCEMENTS -> AnnouncementScreen(
                                 viewModel = announcementViewModel,
                                 onBack = { showAnnouncements = false },
