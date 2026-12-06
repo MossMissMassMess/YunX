@@ -15,6 +15,10 @@ on:
 permissions:
   contents: write
 
+# GitHub 的 runner 访问阿里云镜像经常 502（settings.gradle.kts 里就有这条注释），走官方源更稳
+env:
+  YUNX_USE_MIRROR: "false"
+
 jobs:
   build:
     runs-on: ubuntu-latest
