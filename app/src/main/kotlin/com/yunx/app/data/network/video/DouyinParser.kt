@@ -1017,7 +1017,7 @@ object DouyinParser : VideoParser {
         //    手机页的 SSR 在 window._ROUTER_DATA，抽取脚本里也会读它。
         val json = HeadlessWebView.loadAndExtract(
             url = "https://www.iesdouyin.com/share/$type/${link.id}/?region=CN&from=web_code_link",
-            userAgent = VideoHttp.UA_MOBILE,
+            userAgent = UA_MOBILE,
             readyCheckJs = readyCheckJs(),
             extractJs = EXTRACT_JS,
             timeoutMs = 25_000L,
