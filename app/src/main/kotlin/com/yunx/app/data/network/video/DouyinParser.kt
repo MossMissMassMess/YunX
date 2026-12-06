@@ -992,20 +992,42 @@ object DouyinParser : VideoParser {
      *   直接打开终点域名可省一次跳转。
      * ★ 用桌面 UA（`UA_CHROME`）：站点是 PC 版详情页，桌面 UA 才走那条渲染分支。
      */
-    private suspend fun fetchViaWebView(link: DetectedVideoLink): WebPayload? {
-        val type = pathType(link)
-        val url = "https://www.douyin.com/$type/${link.id}"
-        val json = HeadlessWebView.loadAndExtract(
-            url = url,
+    /**
+     * 桌面页兜底：老路线（`www.douyin.com/{note|video}/{id}` + Chrome UA）。
+     *
+     * ★ 为什么手机页优先：桌面页在没有 Cookie 时经常直接返回反爬壳（实测 72KB 的 `_$jsvmprt`
+     *   虚拟机页面，连 `_ROUTER_DATA` 都没有），而手机分享页至少会把页面跑起来再补一次签名 XHR。
+     */
+    private suspend fun fetchViaDesktopWebView(link: DetectedVideoLink, type: String): String? =
+        HeadlessWebView.loadAndExtract(
+            url = "https://www.douyin.com/$type/${link.id}",
             userAgent = VideoHttp.UA_CHROME,
             readyCheckJs = readyCheckJs(),
             extractJs = EXTRACT_JS,
-            // 页面要在 WebView 里跑完 acrawler 挑战 → 重载 → 挂载 → 再自己发详情请求才拿到数据，
-            // 实测视频页冷启动要 25s 上下，所以留足余量（比默认值大）
             timeoutMs = 40_000L,
-            // 钩子必须在文档开始前挂上，才能拿到页面自己发出的详情响应（视频那条路要用）
-            extraDocumentStartJs = listOf(XHR_DETAIL_HOOK_JS)
-        ) ?: return null
+            extraDocumentStartJs = listOf(XHR_DETAIL_HOOK_JS),
+            warmUpUrl = "https://www.douyin.com/",
+            warmUpWaitMs = 2_500L
+        )
+
+    private suspend fun fetchViaWebView(link: DetectedVideoLink): WebPayload? {
+        val type = pathType(link)
+        // ① 先按「手机分享页」跑：页面自己的脚本会用 a_bogus 签名去请求 aweme/detail，
+        //    文档开始前挂的钩子（XHR_DETAIL_HOOK_JS）会把响应原样存下来。
+        //    手机页的 SSR 在 window._ROUTER_DATA，抽取脚本里也会读它。
+        val json = HeadlessWebView.loadAndExtract(
+            url = "https://www.iesdouyin.com/share/$type/${link.id}/?region=CN&from=web_code_link",
+            userAgent = VideoHttp.UA_MOBILE,
+            readyCheckJs = readyCheckJs(),
+            extractJs = EXTRACT_JS,
+            timeoutMs = 25_000L,
+            extraDocumentStartJs = listOf(XHR_DETAIL_HOOK_JS),
+            // 先逛一次首页：CookieManager 拿到 ttwid / msToken 之后，作品页的脚本才肯签名取数
+            warmUpUrl = "https://www.douyin.com/",
+            warmUpWaitMs = 3_500L
+        )?.takeIf { it.length > 32 }
+            ?: fetchViaDesktopWebView(link, type)
+            ?: return null
         val obj = runCatching { JSONObject(json) }.getOrNull() ?: return null
         obj.optString("error").takeIf { it.isNotBlank() && it != "null" }?.let { err ->
             DiagnosticLog.warn(DiagnosticLog.NETWORK, "douyin_webview_extract_failed", err)
@@ -1318,6 +1340,32 @@ object DouyinParser : VideoParser {
         if (ssr && ssr.app && ssr.app.videoDetail) { ssrNote += '+global-ok'; return ssr.app.videoDetail; }
         ssrNote += '+global-' + (typeof ssr);
       } catch (e) {}
+      // 手机分享页：SSR 数据在 window._ROUTER_DATA 里（视频页/图文页/图集页结构各不相同，深搜一次）
+      try {
+        var router = window._ROUTER_DATA;
+        if (router) {
+          var hit = findAwemeNode(router, 0);
+          if (hit) { ssrNote += '+router-ok'; return hit; }
+          ssrNote += '+router-miss';
+        } else {
+          ssrNote += '+router-none';
+        }
+      } catch (e) { ssrNote += '+router-err'; }
+      return null;
+    }
+
+    // 在 _ROUTER_DATA 里找作品节点：带 aweme_id、并且带 images 或 video 的对象
+    function findAwemeNode(node, depth) {
+      if (!node || depth > 12) return null;
+      if (typeof node !== 'object') return null;
+      if (node.aweme_id && (node.images || node.video)) return node;
+      var keys = Object.keys(node);
+      for (var i = 0; i < keys.length; i++) {
+        var v = node[keys[i]];
+        if (!v || typeof v !== 'object') continue;
+        var found = findAwemeNode(v, depth + 1);
+        if (found) return found;
+      }
       return null;
     }
 

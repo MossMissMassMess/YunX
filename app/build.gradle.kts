@@ -55,7 +55,7 @@ android {
         targetSdk = 34
         // ★ 版本号口径：与上游「云析 1.3.1」保持一致（后续改动都在 1.3.1 上迭代），
         //   versionCode 只增不减，否则装过旧包的机器无法覆盖安装。
-        versionCode = 22
+        versionCode = 23
         versionName = "1.3.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
