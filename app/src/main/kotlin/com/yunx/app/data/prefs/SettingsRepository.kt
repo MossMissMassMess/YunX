@@ -127,6 +127,55 @@ class SettingsRepository(context: Context) {
             prefs.edit().putString("download_engine", value).apply()
         }
 
+    /**
+     * 百度取流方式：
+     * - [BAIDU_DOWNLOAD_MODE_CDN]：locatedownload 明文 CDN（默认，兼容性最好）；
+     * - [BAIDU_DOWNLOAD_MODE_P2P]：Seed range_list + TPDATA（只下载，不做种/不上传）；
+     *   未覆盖区间自动补 CDN，并强制使用内置下载器。
+     *
+     * 非法值回退 CDN，避免手改 prefs 后下载入口拿到空模式。
+     */
+    var baiduDownloadMode: String
+        get() = prefs.getString("baidu_download_mode", BAIDU_DOWNLOAD_MODE_CDN)?.takeIf {
+            it == BAIDU_DOWNLOAD_MODE_CDN || it == BAIDU_DOWNLOAD_MODE_P2P
+        } ?: BAIDU_DOWNLOAD_MODE_CDN
+        set(value) {
+            prefs.edit().putString("baidu_download_mode", value).apply()
+        }
+
+    /**
+     * 百度 P2P 低速节点切换窗口（秒）。
+     *
+     * 节点在该窗口内的平均速度低于 [baiduP2pSlowKbps] 就断开并换下一个节点；
+     * 全部候选都失败时回退 CDN。默认 6 秒，限制 1..120 秒。
+     */
+    var baiduP2pSlowSeconds: Int
+        get() = prefs.getInt("baidu_p2p_slow_seconds", 6).coerceIn(1, 120)
+        set(value) {
+            prefs.edit().putInt("baidu_p2p_slow_seconds", value.coerceIn(1, 120)).apply()
+        }
+
+    /** 百度 P2P 低速阈值（KiB/s）：窗口内平均速度低于该值就换节点。默认 128，允许 1..1048576。 */
+    var baiduP2pSlowKbps: Int
+        get() = prefs.getInt("baidu_p2p_slow_kbps", 128).coerceIn(1, 1_048_576)
+        set(value) {
+            prefs.edit().putInt("baidu_p2p_slow_kbps", value.coerceIn(1, 1_048_576)).apply()
+        }
+
+    /** 百度 P2P 最小切换分片（KiB）：小于该值的尾片不触发低速切换。默认 256，允许 0..4194304。 */
+    var baiduP2pMinRemainKb: Int
+        get() = prefs.getInt("baidu_p2p_min_remain_kb", 256).coerceIn(0, 4_194_304)
+        set(value) {
+            prefs.edit().putInt("baidu_p2p_min_remain_kb", value.coerceIn(0, 4_194_304)).apply()
+        }
+
+    /** 百度 P2P 并发分片数：默认 8，允许 1..32。 */
+    var baiduP2pWorkers: Int
+        get() = prefs.getInt("baidu_p2p_workers", 8).coerceIn(1, 32)
+        set(value) {
+            prefs.edit().putInt("baidu_p2p_workers", value.coerceIn(1, 32)).apply()
+        }
+
     /** 夸克取链方式：true=免转存（直接换下载直链，不写入网盘，默认）；false=先转存到临时目录再取链 */
     var quarkNoSaveDownload: Boolean
         get() = prefs.getBoolean("quark_no_save_download", true)
@@ -232,6 +281,32 @@ class SettingsRepository(context: Context) {
             prefs.edit().putBoolean("download_full_sha256", value).apply()
         }
 
+    /**
+     * 详细文件命名（下载设置，默认**关**＝沿用「内容标题」命名）。
+     *
+     * 开启后解析结果的文件名改为 `平台_作者(@ID)_标题_类型_序号`（见 `MediaNaming`），
+     * 如 `xhs_<作者>(@<ID>)_<标题>_photo_01.jpg`。只影响「视频/图集解析」下载，
+     * 网盘下载的文件名（远端真实文件名）不受影响。
+     */
+    var mediaNamingDetailed: Boolean
+        get() = prefs.getBoolean("media_naming_detailed", false)
+        set(value) {
+            prefs.edit().putBoolean("media_naming_detailed", value).apply()
+        }
+
+    /**
+     * 批量下载是否新建文件夹（下载设置，**默认 true = 保持原有行为**）。
+     *
+     * - true：多文件下载按 `作品标题/`（详细命名开启时用 `平台_作者(@ID)_时间`）建子文件夹，
+     *   下载页据此归组成一个可折叠的文件夹；
+     * - false：直接平铺到默认下载目录，不建子目录。
+     */
+    var batchDownloadFolderEnabled: Boolean
+        get() = prefs.getBoolean("batch_download_folder_enabled", true)
+        set(value) {
+            prefs.edit().putBoolean("batch_download_folder_enabled", value).apply()
+        }
+
     /** 忽略 SSL 证书校验（抓包调试用，隐藏菜单开启；默认关闭） */
     var ignoreSslCert: Boolean
         get() = prefs.getBoolean("ignore_ssl_cert", false)
@@ -244,6 +319,16 @@ class SettingsRepository(context: Context) {
         get() = prefs.getBoolean("baidu_limit_hint_dismissed", false)
         set(value) {
             prefs.edit().putBoolean("baidu_limit_hint_dismissed", value).apply()
+        }
+
+    /**
+     * 图集（多图结果）的展示方式：**true = 连续滚动（默认）**，false = 每 10 张一页 + 分页条。
+     * 开关在「设置 → 主题与外观 → 图片展示」；只影响解析结果页的网格，不影响下载与文件命名。
+     */
+    var videoImageInfiniteScroll: Boolean
+        get() = prefs.getBoolean("video_image_infinite_scroll", true)
+        set(value) {
+            prefs.edit().putBoolean("video_image_infinite_scroll", value).apply()
         }
 
     /** 深色模式：0=跟随系统，1=浅色，2=深色 */
@@ -364,6 +449,12 @@ class SettingsRepository(context: Context) {
 
         /** 下载引擎标识：内置 Gopeed 引擎（gomobile 核心，需用户导入 AAR） */
         const val ENGINE_GOPEED = "gopeed"
+
+        /** 百度 CDN 直链模式（settings 值与 [com.yunx.app.data.network.BaiduConstants] 对齐）。 */
+        const val BAIDU_DOWNLOAD_MODE_CDN = "cdn"
+
+        /** 百度 P2P 模式：只下载、不上传；固定内置下载器，节点未覆盖区间补 CDN。 */
+        const val BAIDU_DOWNLOAD_MODE_P2P = "p2p"
         /**
          * 线程数上限 = 512（与设置页档位一致）。
          * 真正同时在飞的请求数另由 `DownloadManager.MAX_INFLIGHT_CHUNKS`（按最大堆预算推导、同样封顶 512）

@@ -18,6 +18,7 @@
 
 package com.yunx.app.ui.viewmodel
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -26,18 +27,36 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.yunx.app.R
+import com.yunx.app.data.db.AppDatabase
 import com.yunx.app.data.db.BookmarkDao
 import com.yunx.app.data.db.BookmarkEntity
+import com.yunx.app.data.db.HistoryDao
+import com.yunx.app.data.db.HistoryEntity
 import com.yunx.app.data.download.DownloadManager
+import com.yunx.app.data.download.DownloadManagerHolder
 import com.yunx.app.data.download.DownloadPathPolicy
+import com.yunx.app.data.download.MediaNaming
 import com.yunx.app.data.download.DownloadPlatform
 import com.yunx.app.data.download.DownloadSource
+import com.yunx.app.data.network.BaiduApi
 import com.yunx.app.data.network.BaiduConstants
+import com.yunx.app.data.network.BaiduP2pSpec
+import com.yunx.app.data.network.C139Api
 import com.yunx.app.data.network.C139Constants
+import com.yunx.app.data.network.C139DeviceInfo
 import com.yunx.app.data.network.C139KoulingParser
+import com.yunx.app.data.network.GuangYaApi
 import com.yunx.app.data.network.GuangYaConstants
+import com.yunx.app.data.network.ILanzouApi
 import com.yunx.app.data.network.ILanzouConstants
+import com.yunx.app.data.network.LanzouApi
 import com.yunx.app.data.network.LanzouConstants
+import com.yunx.app.data.network.Pan115Api
+import com.yunx.app.data.network.Pan123Api
+import com.yunx.app.data.network.QuarkApi
+import com.yunx.app.data.network.UCApi
+import com.yunx.app.data.network.XunleiApi
+import com.yunx.app.data.prefs.SettingsRepository
 import com.yunx.app.data.network.GitHubApi
 import com.yunx.app.data.network.GitHubCommitDateCache
 import com.yunx.app.data.network.GitHubResponseCache
@@ -86,6 +105,7 @@ import com.yunx.app.data.repository.UCAccountRepository
 import com.yunx.app.data.repository.UCResolveRepository
 import com.yunx.app.data.repository.XunleiAccountRepository
 import com.yunx.app.data.repository.XunleiResolveRepository
+import com.yunx.app.data.repository.VideoAccountRepository
 import com.yunx.app.data.repository.VideoParseRepository
 import com.yunx.app.ui.SnackbarController
 import com.yunx.app.ui.preview.PreviewKind
@@ -100,6 +120,40 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 private const val QUARK_GUEST_MAX_BYTES = 50L * 1024 * 1024
+
+/** A stable, opaque primary key: the raw link stays in its own field for reopening. */
+private fun historyId(sourceType: String, platform: String, identity: String): String {
+    val bytes = java.security.MessageDigest.getInstance("SHA-256")
+        .digest("$sourceType\u0000$platform\u0000$identity".toByteArray(Charsets.UTF_8))
+    return bytes.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
+}
+
+/** 与 Flutter 历史页相同的作者展示：昵称 @ID；只有 ID 时保留 @ID。 */
+private fun historyAuthor(author: String, authorId: String): String {
+    val name = author.trim().removePrefix("@").trim()
+    val id = authorId.trim()
+    return when {
+        id.isEmpty() -> name
+        name.isEmpty() -> "@$id"
+        else -> "$name @$id"
+    }
+}
+
+/** 历史页摘要只保存轻量计数，不落库完整解析结果。 */
+private fun historyVideoDetail(result: VideoParseResult): String {
+    val parts = buildList {
+        if (result.videoCount > 0) {
+            add(AppStrings.get(R.string.rs_history_detail_video, result.videoCount))
+        }
+        if (result.imageCount > 0) {
+            add(AppStrings.get(R.string.rs_history_detail_image, result.imageCount))
+        }
+        if (result.audioCount > 0) {
+            add(AppStrings.get(R.string.rs_history_detail_audio, result.audioCount))
+        }
+    }
+    return parts.ifEmpty { listOf(AppStrings.get(R.string.rs_history_detail_done)) }.joinToString(" · ")
+}
 
 sealed interface ResolveUiState {
     data object Idle : ResolveUiState
@@ -161,11 +215,24 @@ class ResolveViewModel(
      */
     private val multiSourceDownloadProvider: () -> Boolean = { false },
     /**
+     * 详细文件命名开关（由上层从 SettingsRepository 注入）：开启时「全部下载」的**文件夹名**
+     * 改用 `平台_作者(@ID)_时间`（见 `MediaNaming.folderName`），而不再用作品标题 ——
+     * 微博图集这类没有标题的内容，用标题当文件夹名会得到空串，结果是根本不建文件夹。
+     */
+    private val detailedNamingProvider: () -> Boolean = { false },
+    /**
+     * 批量下载是否新建文件夹（由上层从 SettingsRepository 注入，默认 true = 原有行为）。
+     * 关闭后多文件下载直接平铺到默认目录（下载页也不再分组）。
+     */
+    private val batchFolderProvider: () -> Boolean = { true },
+    /**
      * 视频解析仓库（抖音/小红书/快手/微博/AcFun/B站/Pixiv）。
      * null = 视频解析不可用（仅测试或未注入时）：解析入口会原样退回网盘/GitHub 流程。
      * 放在构造最后并带默认值，避免破坏既有构造点与测试。
      */
-    private val videoParseRepository: VideoParseRepository? = null
+    private val videoParseRepository: VideoParseRepository? = null,
+    /** Successful parse summaries are stored locally; null keeps legacy test callers compatible. */
+    private val historyDao: HistoryDao? = null
 ) : ViewModel() {
 
     var uiState by mutableStateOf<ResolveUiState>(ResolveUiState.Idle)
@@ -1026,6 +1093,20 @@ class ResolveViewModel(
 
     // ---------- 视频解析（抖音/小红书/快手/微博/AcFun/B站/Pixiv） ----------
 
+    /** History writes are best-effort and must never turn a successful parse into a failure. */
+    private fun saveHistory(entry: HistoryEntity) {
+        val dao = historyDao ?: return
+        viewModelScope.launch {
+            try {
+                dao.record(entry)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                android.util.Log.w("YunXHistory", "Failed to save resolve history", error)
+            }
+        }
+    }
+
     /**
      * 视频解析入口：识别到视频链接就走视频流程，识别不到则原样退回网盘/GitHub 解析。
      * 这样 UI 三条入口（手动输入 / 深链接 / 主页快捷方式）都只需无条件调用本方法。
@@ -1049,6 +1130,25 @@ class ResolveViewModel(
                 // 解析成功但内容有降级（如小红书去水印原图不可用、已回退到平台地址）：弹一次非致命提示
                 result.notice.takeIf { it.isNotBlank() }?.let { SnackbarController.show(it) }
                 uiState = ResolveUiState.Video(result)
+                val historyLink = result.url.takeIf { VideoLinkParser.parse(it) != null } ?: link.url
+                val identifiedHistoryLink = VideoLinkParser.parse(historyLink)
+                val videoIdentity = identifiedHistoryLink
+                    ?.takeIf { it.id.isNotBlank() }
+                    ?.let { "${it.kind}:${it.id}" }
+                    ?: historyLink.trim()
+                saveHistory(
+                    HistoryEntity(
+                        id = historyId(HistoryEntity.SOURCE_VIDEO, result.platform.name, videoIdentity),
+                        sourceType = HistoryEntity.SOURCE_VIDEO,
+                        platform = result.platform.name,
+                        link = historyLink,
+                        title = result.title,
+                        author = historyAuthor(result.author, result.authorId),
+                        cover = result.cover.trim(),
+                        detail = historyVideoDetail(result),
+                        lastResolvedAt = System.currentTimeMillis()
+                    )
+                )
             } catch (e: VideoParseException) {
                 uiState = ResolveUiState.Error(e.userMessage())
             } catch (e: Exception) {
@@ -1142,17 +1242,26 @@ class ResolveViewModel(
     }
 
     /**
-     * 批量下载一组媒体（图集的「全部下载」/多选后的「下载所选」共用）。
+     * 批量下载一组媒体。
      *
-     * ★ **多张时文件名带「作品标题/」前缀**：下载页是按 `fileName` 里的 `/` 把任务收纳成**可折叠的
-     *   文件夹组**（就是网盘「整个文件夹下载」那一套机制，见 `DownloadScreen` 的 `folderGroups`）。
-     *   于是图集批量下载在下载页是**一个分组**，而不是几十张散落各处的图片任务。
-     *   **单张不加前缀** —— 一个只有一张图的「文件夹」没有意义。
+     * @param 是否建文件夹由设置「批量下载新建文件夹」决定（默认开）：开着时多张按 `作品标题/`
+     *   （详细命名开启时用 `平台_作者(@ID)_时间`）建子文件夹，下载页按 `fileName` 里的 `/` 归组；
+     *   关掉后直接平铺到默认下载目录。单张永远不加前缀（一张图的「文件夹」没有意义）。
      */
     fun downloadVideoMedias(medias: List<VideoMedia>) {
         val result = (uiState as? ResolveUiState.Video)?.result ?: return
         if (medias.isEmpty()) return
-        val folder = if (medias.size > 1) DownloadPathPolicy.sanitizeName(result.title).take(40) else ""
+        val useFolder = medias.size > 1 && batchFolderProvider()
+        val folder = if (useFolder) {
+            if (detailedNamingProvider()) {
+                // 详细命名开：文件夹名 = 平台_作者(@ID)_时间（微博图集没有标题也不会再变成空）
+                MediaNaming.folderName(result)
+            } else {
+                DownloadPathPolicy.sanitizeName(result.title).take(40)
+            }
+        } else {
+            ""
+        }
         viewModelScope.launch {
             var okCount = 0
             var failReason: String? = null
@@ -1334,7 +1443,31 @@ class ResolveViewModel(
                     currentDirFid = currentDefaultDirFid()
                     dirStack.clear()
                     pathNames = emptyList()
-                    loadFiles(s, currentDirFid, credential, repo)
+                    loadFiles(s, currentDirFid, credential, repo) { files ->
+                        val historyLink = effectiveLink.trim()
+                        val historyPwd = effectivePwd?.takeIf { it.isNotBlank() } ?: parsed.pwd.orEmpty()
+                        val historyTitle = s.title.ifBlank { files.singleOrNull()?.fname.orEmpty() }
+                        saveHistory(
+                            HistoryEntity(
+                                id = historyId(
+                                    HistoryEntity.SOURCE_DRIVE,
+                                    parsed.platform.name,
+                                    parsed.shareId
+                                ),
+                                sourceType = HistoryEntity.SOURCE_DRIVE,
+                                platform = parsed.platform.name,
+                                link = historyLink,
+                                pwd = historyPwd,
+                                title = historyTitle,
+                                detail = if (files.isNotEmpty()) {
+                                    AppStrings.get(R.string.rs_history_detail_files, files.size)
+                                } else {
+                                    AppStrings.get(R.string.rs_history_detail_link)
+                                },
+                                lastResolvedAt = System.currentTimeMillis()
+                            )
+                        )
+                    }
                 }
                 .onFailure { e ->
                     val msg = e.message ?: AppStrings.get(R.string.rs_parse_failed)
@@ -1425,6 +1558,19 @@ class ResolveViewModel(
 
     // ---------- GitHub 平台入口与导航 ----------
 
+    private fun saveGitHubHistory(link: String, title: String, identity: String) {
+        saveHistory(
+            HistoryEntity(
+                id = historyId(HistoryEntity.SOURCE_GITHUB, SharePlatform.GITHUB.name, identity),
+                sourceType = HistoryEntity.SOURCE_GITHUB,
+                platform = SharePlatform.GITHUB.name,
+                link = link,
+                title = title,
+                lastResolvedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
     /**
      * GitHub 链接解析入口：仓库 → 代码/Releases 根；账号 → 仓库列表；直链 → 直接弹下载确认。
      * 复用 ShareDetailScreen 框架（搜索/多选/批量/确认弹窗/收藏/面包屑），canSave=false（无转存）。
@@ -1458,6 +1604,13 @@ class ResolveViewModel(
                     currentGitHubRepo = repo
                     currentDirFid = "github:root"
                     loadGitHubRoot()
+                    if (uiState is ResolveUiState.Detail) {
+                        saveGitHubHistory(
+                            link = currentLink.orEmpty(),
+                            title = repo.fullName,
+                            identity = "repo:${repo.fullName.lowercase()}"
+                        )
+                    }
                 }
                 is GitHubLinkType.Account -> {
                     currentLink = "https://github.com/${linkType.owner}"
@@ -1465,6 +1618,13 @@ class ResolveViewModel(
                     currentGitHubOwner = linkType.owner
                     currentDirFid = "github:account_root"
                     loadGitHubAccountRepos(firstPage = true)
+                    if (uiState is ResolveUiState.Detail) {
+                        saveGitHubHistory(
+                            link = currentLink.orEmpty(),
+                            title = linkType.owner,
+                            identity = "account:${linkType.owner.lowercase()}"
+                        )
+                    }
                 }
                 is GitHubLinkType.DirectFile -> {
                     currentLink = linkType.url
@@ -1477,6 +1637,11 @@ class ResolveViewModel(
                         size = -1
                     )
                     uiState = ResolveUiState.Idle
+                    saveGitHubHistory(
+                        link = linkType.url,
+                        title = linkType.fileName,
+                        identity = "file:${linkType.url}"
+                    )
                 }
             }
         }
@@ -2212,7 +2377,13 @@ class ResolveViewModel(
             SharePlatform.XUNLEI -> mapOf("User-Agent" to XunleiConstants.APP_UA) // 迅雷直链必须用官方 app UA，浏览器 UA 会触发 CDN 降级（200整文件）
             SharePlatform.BAIDU -> mapOf(
                 "Cookie" to credential,
-                "User-Agent" to BaiduConstants.UA_NETDISK
+                // CDN 分片下载沿用旧的 UA_NETDISK（所有 appall/d2 域名都接受）；
+                // UA_P2SP 只用于 P2P 控制面/数据面，P2P 快照由内置下载器自己带 UA。
+                "User-Agent" to if (BaiduP2pSpec.isP2p(link.downloadUrl)) {
+                    BaiduConstants.UA_P2SP
+                } else {
+                    BaiduConstants.UA_NETDISK
+                }
             )
             SharePlatform.C139 -> mapOf("User-Agent" to C139Constants.PC_UA)
             // 115：CDN 同时校验登录 Cookie 与取链响应下发的 900 秒 CDN Cookie，
@@ -2402,11 +2573,13 @@ class ResolveViewModel(
         s: ShareSession,
         dirFid: String,
         credential: String,
-        repo: ShareResolveRepository
+        repo: ShareResolveRepository,
+        onLoaded: ((List<ShareFile>) -> Unit)? = null
     ) {
         repo.listFiles(s, dirFid, credential)
             .onSuccess { files ->
                 uiState = ResolveUiState.Detail(s, files)
+                onLoaded?.invoke(files)
             }
             .onFailure { e ->
                 uiState = ResolveUiState.Error(e.message ?: AppStrings.get(R.string.rs_file_list_failed))
@@ -2441,8 +2614,13 @@ class ResolveViewModel(
         private val noSaveDownloadProvider: () -> Boolean = { true },
         private val multiAccountDownloadProvider: () -> Boolean = { false },
         private val multiSourceDownloadProvider: () -> Boolean = { false },
+        /** 详细文件命名开关：开启时「全部下载」的文件夹名改用 平台_作者(@ID)_时间 */
+        private val detailedNamingProvider: () -> Boolean = { false },
+        /** 批量下载是否新建文件夹（默认 true = 原有行为） */
+        private val batchFolderProvider: () -> Boolean = { true },
         /** 视频解析仓库；null 时视频解析不可用（入口自动回退网盘/GitHub 流程） */
-        private val videoParseRepository: VideoParseRepository? = null
+        private val videoParseRepository: VideoParseRepository? = null,
+        private val historyDao: HistoryDao? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -2465,8 +2643,117 @@ class ResolveViewModel(
                 noSaveDownloadProvider,
                 multiAccountDownloadProvider,
                 multiSourceDownloadProvider,
-                videoParseRepository
+                detailedNamingProvider,
+                batchFolderProvider,
+                videoParseRepository,
+                historyDao
             ) as T
+        }
+
+        companion object {
+            fun createDefault(context: Context): Factory {
+                val appContext = context.applicationContext
+                val db = AppDatabase.get(appContext)
+                val settings = SettingsRepository(appContext)
+                val downloadManager = DownloadManagerHolder.get(appContext)
+
+                val quarkApi = QuarkApi()
+                val quarkAccount = QuarkAccountRepository(db.quarkAccountDao(), quarkApi)
+                val quarkResolve = QuarkResolveRepository(quarkApi)
+
+                val ucApi = UCApi()
+                val ucAccount = UCAccountRepository(db.ucAccountDao(), ucApi)
+                val ucResolve = UCResolveRepository(ucApi)
+
+                val xunleiApi = XunleiApi()
+                val xunleiAccount = XunleiAccountRepository(db.xunleiAccountDao(), xunleiApi)
+                val xunleiResolve = XunleiResolveRepository(
+                    api = xunleiApi,
+                    accountProvider = { xunleiAccount.getAccount()?.accessToken },
+                    deviceIdProvider = { xunleiAccount.getAccount()?.deviceId },
+                    captchaProvider = { xunleiAccount.getAccount()?.captchaToken },
+                    refreshProvider = {
+                        val acc = xunleiAccount.getAccount()
+                        if (acc == null || acc.refreshToken.isBlank()) null
+                        else xunleiApi.refreshToken(acc.refreshToken, acc.deviceId, acc.authType)?.also { (at, nrt) ->
+                            xunleiAccount.updateTokens(at, nrt)
+                        }
+                    },
+                    accountByTokenProvider = { token ->
+                        xunleiAccount.getAccounts().firstOrNull { it.accessToken == token }
+                    }
+                )
+
+                val baiduApi = BaiduApi()
+                val baiduAccount = BaiduAccountRepository(db.baiduAccountDao(), baiduApi)
+                val baiduResolve = BaiduResolveRepository(baiduApi)
+
+                val c139Api = C139Api(deviceInfoProvider = { C139DeviceInfo.from(appContext) })
+                val c139Account = C139AccountRepository(db.c139AccountDao())
+                val c139Resolve = C139ResolveRepository(c139Api)
+
+                val pan123Api = Pan123Api()
+                val pan123Account = Pan123AccountRepository(db.pan123AccountDao(), pan123Api)
+                val pan123Resolve = Pan123ResolveRepository(
+                    api = pan123Api,
+                    tokenProvider = { pan123Account.getAccount()?.accessToken }
+                )
+
+                val pan115Api = Pan115Api()
+                val pan115Account = Pan115AccountRepository(db.pan115AccountDao(), pan115Api)
+                val pan115Resolve = Pan115ResolveRepository(pan115Api)
+
+                val guangyaApi = GuangYaApi()
+                val guangyaAccount = GuangYaAccountRepository(db.guangyaAccountDao(), guangyaApi)
+                val guangyaResolve = GuangYaResolveRepository(
+                    api = guangyaApi,
+                    tokenProvider = { guangyaAccount.ensureAccessToken() }
+                )
+
+                val ilanzouApi = ILanzouApi()
+                val ilanzouAccount = ILanzouAccountRepository(db.ilanzouAccountDao(), ilanzouApi)
+                val ilanzouResolve = ILanzouResolveRepository(ilanzouApi, ilanzouAccount)
+
+                val lanzouApi = LanzouApi()
+                val lanzouAccount = LanzouAccountRepository(db.lanzouAccountDao(), lanzouApi)
+                val lanzouResolve = LanzouResolveRepository(lanzouApi)
+
+                val videoParseRepo = VideoParseRepository(VideoAccountRepository(db.videoAccountDao()), settings)
+                val githubApi = GitHubApi(tokenProvider = { com.yunx.app.data.network.GitHubTokenStore.getToken(appContext) })
+
+                return Factory(
+                    accountRepository = quarkAccount,
+                    resolveRepository = quarkResolve,
+                    ucAccountRepository = ucAccount,
+                    ucResolveRepository = ucResolve,
+                    xunleiAccountRepository = xunleiAccount,
+                    xunleiResolveRepository = xunleiResolve,
+                    baiduAccountRepository = baiduAccount,
+                    baiduResolveRepository = baiduResolve,
+                    c139AccountRepository = c139Account,
+                    c139ResolveRepository = c139Resolve,
+                    pan123AccountRepository = pan123Account,
+                    pan123ResolveRepository = pan123Resolve,
+                    pan115AccountRepository = pan115Account,
+                    pan115ResolveRepository = pan115Resolve,
+                    guangyaAccountRepository = guangyaAccount,
+                    guangyaResolveRepository = guangyaResolve,
+                    ilanzouAccountRepository = ilanzouAccount,
+                    ilanzouResolveRepository = ilanzouResolve,
+                    lanzouAccountRepository = lanzouAccount,
+                    lanzouResolveRepository = lanzouResolve,
+                    downloadManager = downloadManager,
+                    bookmarkDao = db.bookmarkDao(),
+                    githubApi = githubApi,
+                    noSaveDownloadProvider = { settings.quarkNoSaveDownload },
+                    multiAccountDownloadProvider = { settings.multiAccountDownload },
+                    multiSourceDownloadProvider = { settings.multiSourceActive() },
+                    detailedNamingProvider = { settings.mediaNamingDetailed },
+                    batchFolderProvider = { settings.batchDownloadFolderEnabled },
+                    videoParseRepository = videoParseRepo,
+                    historyDao = db.historyDao()
+                )
+            }
         }
     }
 }

@@ -265,7 +265,7 @@ object XhsParser : VideoParser {
                 medias += VideoMedia(
                     url = video.url,
                     kind = VideoMediaKind.VIDEO,
-                    fileName = if (index == 0) "$base.mp4" else "${base}_${video.quality}.mp4",
+                    fileName = if (index == 0) "$base.mp4" else "${base}_${video.suffix}.mp4",
                     headers = mediaHeaders,
                     quality = video.quality
                 )
@@ -295,6 +295,7 @@ object XhsParser : VideoParser {
             platform = platform,
             title = title,
             author = note.optJSONObject("user")?.str("nickname").orEmpty(),
+            authorId = xhsAuthorId(note.optJSONObject("user")),
             avatar = note.optJSONObject("user")?.str("avatar").orEmpty(),
             cover = cover,
             text = note.str("desc"),
@@ -345,7 +346,7 @@ object XhsParser : VideoParser {
                 medias += VideoMedia(
                     url = video.url,
                     kind = VideoMediaKind.VIDEO,
-                    fileName = if (index == 0) "$base.mp4" else "${base}_${video.quality}.mp4",
+                    fileName = if (index == 0) "$base.mp4" else "${base}_${video.suffix}.mp4",
                     headers = mediaHeaders,
                     quality = video.quality
                 )
@@ -369,6 +370,7 @@ object XhsParser : VideoParser {
             title = title,
             // discovery 形态的昵称字段是大写 N 的 nickName
             author = note.optJSONObject("user")?.str("nickName").orEmpty(),
+            authorId = xhsAuthorId(note.optJSONObject("user")),
             avatar = note.optJSONObject("user")?.str("avatar").orEmpty(),
             cover = cover,
             text = note.str("desc"),
@@ -379,7 +381,7 @@ object XhsParser : VideoParser {
         )
     }
 
-    private data class VideoPick(val url: String, val quality: String)
+    private data class VideoPick(val url: String, val quality: String, val suffix: String)
 
     /**
      * 这条笔记是不是**视频笔记**。
@@ -389,29 +391,41 @@ object XhsParser : VideoParser {
      */
     private fun isVideoNote(note: JSONObject): Boolean = note.optJSONObject("video") != null
 
-    /** 取视频直链：`<note>.video.media.stream` 按 h265 → h264 → av1 → h266 取第一条 masterUrl */
     /**
-     * 一条笔记里**所有**可下的码流，按 streamOrder 的优先级排。
+     * 一条笔记里**所有**可下的码流，按分辨率从高到低排。
      *
      * 以前只返回第一条：小红书同一条视频常同时给 h265/h264/av1 三份，
      * 只取一份的话用户在结果页连「换一档」的余地都没有（分辨率还不一定最高）。
      * 标签优先用流里的 height（1080P 这种用户看得懂），没有才退回编码器名。
+     *
+     * ★ 标签必须唯一：同一作品常同时给 h265/h264/av1 且 height 相同（都是 1080P），
+     *   只用 height 会让结果页出现多个一模一样的「1080P」、文件名也互相撞车。
+     *   同分辨率时标签带上编码（`1080P · H.265`），文件名后缀用无空格无点的 `1080P_H265`。
      */
     private fun pickVideos(note: JSONObject): List<VideoPick> {
         val stream = note.optJSONObject("video")?.optJSONObject("media")?.optJSONObject("stream")
             ?: return emptyList()
-        val picks = mutableListOf<VideoPick>()
+        // (url, height, 编码名)：height 无效时记 0
+        val raw = mutableListOf<Triple<String, Int, String>>()
         for ((key, label) in streamOrder) {
             val first = stream.optJSONArray(key)?.optJSONObject(0) ?: continue
             // 字段名历史上出现过两种写法
             val url = first.str("masterUrl").ifBlank { first.str("master_url") }
             if (url.isBlank()) continue
-            val height = first.optInt("height", 0)
-            val quality = if (height in 144..4320) "${height}P" else label
-            if (picks.none { it.url == url }) picks += VideoPick(url, quality)
+            if (raw.any { it.first == url }) continue
+            val height = first.optInt("height", 0).takeIf { it in 144..4320 } ?: 0
+            raw += Triple(url, height, label)
         }
-        // 分辨率高的排前面：结果页「下载最清晰的视频」直接取第一条
-        return picks.sortedByDescending { it.quality.removeSuffix("P").toIntOrNull() ?: 0 }
+        // 分辨率高的排前面：结果页「下载最清晰的视频」直接取第一条（同分辨率保持 streamOrder 顺序）
+        val sorted = raw.sortedByDescending { it.second }
+        val baseQualities = sorted.map { (_, height, label) -> if (height > 0) "${height}P" else label }
+        val counts = baseQualities.groupingBy { it }.eachCount()
+        return sorted.mapIndexed { index, (url, height, label) ->
+            val base = baseQualities[index]
+            val quality = if ((counts[base] ?: 0) > 1) "$base · $label" else base
+            val suffix = (if (height > 0) "${height}P_" else "") + label.replace(".", "")
+            VideoPick(url, quality, suffix)
+        }
     }
 
     private fun imageUrls(array: JSONArray?, pick: (JSONObject) -> String): List<String> {
@@ -514,6 +528,25 @@ object XhsParser : VideoParser {
         put("User-Agent", VideoHttp.UA_CHROME)
         put("Referer", REFERER)
         if (cookie.isNotBlank()) put("Cookie", cookie)
+    }
+
+    /**
+     * 命名用的作者 ID —— 用户明确要求用**内部 userId**（24 位十六进制）。
+     *
+     * 依据（2026-11 实测）：`https://www.xiaohongshu.com/user/profile/<userId>` 是官方认的地址，
+     * 拿它可以直接定位到该用户（匿名会 302 到登录页，登录后即可打开），且它**不会变**；
+     * 而「小红书号」(redId) 只在部分接口返回、且可能被用户修改。
+     * 取不到 userId 时再退回 redId / red_id 等业务字段；都取不到就省略 `(@ID)` 段。
+     */
+    private fun xhsAuthorId(user: JSONObject?): String {
+        if (user == null) return ""
+        val userId = user.str("userId")
+        if (userId.isNotBlank()) return userId
+        for (key in listOf("redId", "red_id", "redIdStr", "userNum")) {
+            val value = user.str(key)
+            if (value.isNotBlank()) return value
+        }
+        return ""
     }
 
     /** 文件名主干：清洗非法字符并截断；标题为空时兜底为「平台_id」 */

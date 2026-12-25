@@ -32,6 +32,7 @@
     <string name="rs_platform_ilanzou">Lanczou Youxiang</string>
     <string name="rs_platform_lanzou">Lanczou Drive</string>
     <string name="rs_platform_generic">Drive</string>
+    <string name="rs_platform_magnet">Lien Magnet</string>
 
     <!-- Libellés courts des plateformes (tuiles des raccourcis d\'accueil) -->
     <string name="rs_short_quark">Quark</string>
@@ -250,10 +251,6 @@
 
     <!-- Historique des analyses (entrée en haut à droite + page d\'historique) -->
     <string name="rs_history_entry">Historique des analyses</string>
-    <string name="rs_history_title">Historique</string>
-    <string name="rs_history_clear">Effacer</string>
     <string name="rs_history_clear_title">Effacer l\'historique ?</string>
     <string name="rs_history_clear_message">Seule cette liste est effacée. Les favoris et les fichiers téléchargés ne sont pas concernés.</string>
-    <string name="rs_history_empty">Aucun historique pour l\'instant. Les liens analysés apparaîtront ici.</string>
-    <string name="rs_history_delete">Supprimer cette entrée</string>
 </resources>

@@ -32,6 +32,7 @@
     <string name="rs_platform_ilanzou">藍奏雲優享版</string>
     <string name="rs_platform_lanzou">藍奏雲ドライブ</string>
     <string name="rs_platform_generic">ドライブ</string>
+    <string name="rs_platform_magnet">マグネットリンク</string>
 
     <!-- プラットフォーム短縮名（ホームショートカットのタイル） -->
     <string name="rs_short_quark">クォーク</string>
@@ -250,10 +251,6 @@
 
     <!-- 解析履歴（右上の入口 + 履歴ページ） -->
     <string name="rs_history_entry">解析履歴</string>
-    <string name="rs_history_title">履歴</string>
-    <string name="rs_history_clear">クリア</string>
     <string name="rs_history_clear_title">履歴をクリアしますか？</string>
     <string name="rs_history_clear_message">この一覧だけを消去します。ブックマークとダウンロード済みのファイルは影響を受けません。</string>
-    <string name="rs_history_empty">まだ履歴がありません。解析したリンクがここに残ります。</string>
-    <string name="rs_history_delete">この履歴を削除</string>
 </resources>
