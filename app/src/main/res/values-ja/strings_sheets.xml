@@ -123,4 +123,10 @@
     <string name="sh_download_start_hint">ダウンロード開始後、「ダウンロード」ページで保存の進捗を確認できます</string>
     <string name="sh_start_download">ダウンロード開始</string>
     <string name="sh_close">閉じる</string>
+    <!-- Bilibili 字幕 -->
+    <string name="sh_download_subtitle">字幕をダウンロード</string>
+    <string name="sh_subtitle_choice_title">字幕の言語を選択</string>
+    <string name="sh_subtitle_empty">この字幕には内容がありません</string>
+    <string name="sh_subtitle_saved">字幕を保存しました：%1$s</string>
+    <string name="sh_subtitle_failed">字幕の保存に失敗しました</string>
 </resources>

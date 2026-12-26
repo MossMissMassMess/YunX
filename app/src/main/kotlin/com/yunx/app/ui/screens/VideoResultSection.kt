@@ -55,6 +55,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -92,6 +93,7 @@ import coil3.request.ImageRequest
 import com.yunx.app.data.network.video.VideoMedia
 import com.yunx.app.data.network.video.VideoMediaKind
 import com.yunx.app.data.network.video.VideoParseResult
+import com.yunx.app.data.network.video.VideoSubtitle
 import com.yunx.app.data.prefs.SettingsRepository
 import com.yunx.app.ui.SnackbarController
 import com.yunx.app.ui.items.MultiSelectAction
@@ -132,6 +134,8 @@ fun VideoResultSection(
     onDownloadMedia: (VideoMedia) -> Unit,
     /** 「仅下载音频」：产物是 `.m4a`，对视频行才显示入口 */
     onDownloadAudio: (VideoMedia) -> Unit,
+    /** 「下载字幕」：B 站视频带字幕时，在该行显示入口 */
+    onDownloadSubtitle: (VideoMedia, VideoSubtitle) -> Unit,
     onDownloadAll: () -> Unit,
     onDownloadSelected: (List<VideoMedia>) -> Unit,
     /** 「下载最清晰的视频」：多档清晰度时取列表第一条（解析器已按清晰度从高到低排好） */
@@ -155,6 +159,8 @@ fun VideoResultSection(
     // 动图作品点下载时先问一句：下「会动的实况照片」还是「转成 MP4」。
     // 用 media 而非下标做状态：切换结果、翻页都不会串项。
     var motionChoice by remember(result) { mutableStateOf<VideoMedia?>(null) }
+    // 字幕语言选择：同一个视频可能有多条字幕（CC / 翻译 / AI），按语言选一条再下载
+    var subtitleChoice by remember(result) { mutableStateOf<VideoMedia?>(null) }
     val requestDownload: (VideoMedia) -> Unit = { media ->
         if (media.motionUrl.isNotBlank()) motionChoice = media else onDownloadMedia(media)
     }
@@ -256,6 +262,15 @@ fun VideoResultSection(
                                 media = media,
                                 onDownload = { requestDownload(media) },
                                 onDownloadAudio = { onDownloadAudio(media) },
+                                // 只有一条字幕就直接下，多条才弹选择框（多数视频只有一条，少一次点击）
+                                onDownloadSubtitle = {
+                                    val subtitles = media.subtitles
+                                    if (subtitles.size == 1) {
+                                        onDownloadSubtitle(media, subtitles[0])
+                                    } else {
+                                        subtitleChoice = media
+                                    }
+                                },
                                 // 预览：入口直接交给全局预览页（与当前页面无关的一次性动作，不用层层传回调）
                                 onPreview = { openMediaPreview(result, listOf(media), media, requestDownload) }
                             )
@@ -326,6 +341,32 @@ fun VideoResultSection(
                     motionChoice = null
                     onDownloadMotionAsVideo(media)
                 }) { Text(stringResource(R.string.sh_motion_choice_video)) }
+            }
+        )
+    }
+
+    // 多条字幕时选语言：一个按钮一行，避免长语言名在 Chip 里被截断
+    subtitleChoice?.let { media ->
+        AlertDialog(
+            onDismissRequest = { subtitleChoice = null },
+            title = { Text(stringResource(R.string.sh_subtitle_choice_title)) },
+            text = {
+                Column {
+                    media.subtitles.forEach { subtitle ->
+                        TextButton(onClick = {
+                            subtitleChoice = null
+                            onDownloadSubtitle(media, subtitle)
+                        }) {
+                            Text(subtitle.label.ifBlank { subtitle.language })
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { subtitleChoice = null }) {
+                    Text(stringResource(R.string.sh_cancel))
+                }
             }
         )
     }
@@ -827,6 +868,7 @@ private fun VideoMediaRow(
     media: VideoMedia,
     onDownload: () -> Unit,
     onDownloadAudio: () -> Unit,
+    onDownloadSubtitle: () -> Unit,
     onPreview: () -> Unit
 ) {
     val subtitle = buildList {
@@ -879,6 +921,17 @@ private fun VideoMediaRow(
                             Icon(
                                 imageVector = Icons.Outlined.MusicNote,
                                 contentDescription = stringResource(R.string.sh_download_audio_only),
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    // 下载字幕：只有拿到了字幕清单的 B 站视频才有这个入口
+                    if (media.kind == VideoMediaKind.VIDEO && media.subtitles.isNotEmpty()) {
+                        IconButton(onClick = onDownloadSubtitle, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.Outlined.Subtitles,
+                                contentDescription = stringResource(R.string.sh_download_subtitle),
                                 modifier = Modifier.size(20.dp),
                                 tint = MaterialTheme.colorScheme.primary
                             )

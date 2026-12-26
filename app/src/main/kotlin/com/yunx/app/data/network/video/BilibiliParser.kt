@@ -48,6 +48,7 @@ object BilibiliParser : VideoParser {
     private const val VIEW_URL = "https://api.bilibili.com/x/web-interface/view"
     private const val PLAY_URL = "https://api.bilibili.com/x/player/playurl"
     private const val NAV_URL = "https://api.bilibili.com/x/web-interface/nav"
+    private const val PLAYER_V2_URL = "https://api.bilibili.com/x/player/v2"
 
     /** 页面/接口请求头：Referer 必须是 bilibili.com，否则会被风控挡 */
     private fun apiHeaders(cookie: String): Map<String, String> = buildMap {
@@ -183,7 +184,13 @@ object BilibiliParser : VideoParser {
                     ?: e.javaClass.simpleName
                 null
             }
-            if (media != null) medias += media else failedParts += "P" + part.page
+            if (media != null) {
+                // 字幕只在登录态下才有（匿名 player/v2 返回空列表），和 DASH 一样不必白跑一次请求
+                val subtitles = if (cookie.isNotBlank()) fetchSubtitles(bvid, part.cid, cookie) else emptyList()
+                medias += if (subtitles.isEmpty()) media else media.copy(subtitles = subtitles)
+            } else {
+                failedParts += "P" + part.page
+            }
         }
 
         if (medias.isEmpty()) {
@@ -244,6 +251,40 @@ object BilibiliParser : VideoParser {
             headers = mediaHeaders(cookie),
             quality = qualityLabel(playData.optInt("quality"))
         )
+    }
+
+    /**
+     * 取某个分 P 的可下载字幕列表（B 站 `player/v2` 接口）。
+     *
+     * ★ 必须携带登录态 Cookie：B 站的 CC 字幕与 AI 字幕都只对登录用户下发，匿名请求返回空数组。
+     *   这里任何失败（超时、风控、字段缺失）都**静默降级为空列表**——字幕只是附加资源，
+     *   不能因为字幕接口挂了就把整个视频解析判死。
+     * ★ `subtitle_url` 常是协议相对地址（`//i0.hdslb.com/...`），用 [httpsUrl] 补全。
+     */
+    private suspend fun fetchSubtitles(bvid: String, cid: Long, cookie: String): List<VideoSubtitle> {
+        val json = runCatching {
+            VideoHttp.getJson(
+                "$PLAYER_V2_URL?bvid=$bvid&cid=$cid",
+                apiHeaders(cookie),
+                AppStrings.get(R.string.em_what_bili_subtitle)
+            )
+        }.getOrNull() ?: return emptyList()
+        val list = json.optJSONObject("data")
+            ?.optJSONObject("subtitle")
+            ?.optJSONArray("subtitles")
+            ?: return emptyList()
+        return (0 until list.length()).mapNotNull { i ->
+            val item = list.optJSONObject(i) ?: return@mapNotNull null
+            val url = httpsUrl(item.optString("subtitle_url"))
+            if (url.isBlank()) return@mapNotNull null
+            val language = item.optString("lan").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+            val label = item.optString("lan_doc").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+            VideoSubtitle(
+                language = language,
+                label = label.ifBlank { language },
+                url = url
+            )
+        }
     }
 
     /** 组装解析结果（DASH 与单文件两条路径共用，避免字段各写一遍） */

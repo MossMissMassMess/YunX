@@ -123,4 +123,10 @@
     <string name="sh_download_start_hint">Après le démarrage, suivez la progression sur la page « Téléchargements »</string>
     <string name="sh_start_download">Démarrer le téléchargement</string>
     <string name="sh_close">Fermer</string>
+    <!-- Sous-titres Bilibili -->
+    <string name="sh_download_subtitle">Télécharger les sous-titres</string>
+    <string name="sh_subtitle_choice_title">Choisir la langue des sous-titres</string>
+    <string name="sh_subtitle_empty">Ce sous-titre ne contient rien</string>
+    <string name="sh_subtitle_saved">Sous-titres enregistrés : %1$s</string>
+    <string name="sh_subtitle_failed">Échec de l\'enregistrement des sous-titres</string>
 </resources>

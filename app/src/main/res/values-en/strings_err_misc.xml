@@ -223,4 +223,5 @@
     <string name="em_log_logcat_unavailable">(Failed to read logs: logcat unavailable on this device)\n</string>
     <string name="em_log_no_output">(no output)\n</string>
     <string name="em_log_share_title">Share logs</string>
+    <string name="em_what_bili_subtitle">Bilibili subtitle</string>
 </resources>

@@ -77,11 +77,14 @@ import com.yunx.app.data.network.XunleiKouling
 import com.yunx.app.data.network.model.DownloadLink
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.network.model.ShareSession
+import com.yunx.app.data.network.video.BilibiliSubtitles
+import com.yunx.app.data.network.video.VideoHttp
 import com.yunx.app.data.network.video.VideoLinkParser
 import com.yunx.app.data.network.video.VideoMedia
 import com.yunx.app.data.network.video.VideoMediaKind
 import com.yunx.app.data.network.video.VideoParseException
 import com.yunx.app.data.network.video.VideoParseResult
+import com.yunx.app.data.network.video.VideoSubtitle
 import com.yunx.app.data.network.video.userMessage
 import com.yunx.app.data.update.UpdateChecker
 import com.yunx.app.data.repository.BaiduAccountRepository
@@ -1359,6 +1362,48 @@ class ResolveViewModel(
             ?: title.ifBlank { "video" }.take(40)
         val unique = if (index > 1) "${base}_$index" else base
         return "${DownloadPathPolicy.sanitizeName(unique).take(60)}_音频.m4a"
+    }
+
+    /**
+     * 下载 B 站字幕：取字幕 JSON → 转成 SRT → 存到下载目录。
+     *
+     * ★ 字幕页给的是 JSON，不是能直接下载的视频直链：下载器拿到 `.json` 没用，
+     *   这里先拉 `subtitle_url`，转成播放器通用的 SRT 文本再落盘。
+     * ★ 文件名沿用视频主干 + `_语言.srt`，同一作品的多语言字幕互不覆盖。
+     */
+    fun downloadVideoSubtitle(media: VideoMedia, subtitle: VideoSubtitle) {
+        val result = (uiState as? ResolveUiState.Video)?.result ?: return
+        if (media.kind != VideoMediaKind.VIDEO || subtitle.url.isBlank()) return
+        val index = result.medias.indexOf(media).takeIf { it >= 0 }?.plus(1) ?: 1
+        val base = media.fileName.substringBeforeLast('.').takeIf { it.isNotBlank() }
+            ?: result.title.ifBlank { "video" }.take(40)
+        val unique = if (index > 1) "${base}_$index" else base
+        val language = DownloadPathPolicy.sanitizeName(subtitle.language.ifBlank { "subtitle" })
+        val fileName = "${DownloadPathPolicy.sanitizeName(unique).take(60)}_$language.srt"
+        viewModelScope.launch {
+            try {
+                val json = VideoHttp.getText(
+                    url = subtitle.url,
+                    headers = media.headers,
+                    what = AppStrings.get(R.string.em_what_bili_subtitle)
+                )
+                val cues = BilibiliSubtitles.parse(json)
+                if (cues.isEmpty()) {
+                    SnackbarController.show(AppStrings.get(R.string.sh_subtitle_empty))
+                    return@launch
+                }
+                val saved = downloadManager.saveGeneratedText(fileName, BilibiliSubtitles.toSrt(cues))
+                if (saved != null) {
+                    SnackbarController.show(AppStrings.get(R.string.sh_subtitle_saved, saved))
+                } else {
+                    SnackbarController.show(AppStrings.get(R.string.sh_subtitle_failed))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SnackbarController.show(AppStrings.get(R.string.sh_subtitle_failed))
+            }
+        }
     }
 
     /** 视频媒体文件名的兜底：`标题_序号.扩展名`（扩展名按媒体类型推断） */

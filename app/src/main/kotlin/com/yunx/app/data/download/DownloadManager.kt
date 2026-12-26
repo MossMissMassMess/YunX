@@ -873,6 +873,32 @@ class DownloadManager(
     }
 
     /**
+     * 保存本地生成的小文本文件（如 B 站字幕转出的 SRT）到下载目录，返回落盘路径；失败返回 null。
+     *
+     * ★ 字幕不是网络直链，不能走 [enqueue]（那会把原始 JSON 原样存下来、也不会有 SRT 转换）：
+     *   这里复用与普通下载一致的 [DownloadSaver] 与 [saveDirProvider]，保存目录和重名策略
+     *   才和用户预期一致（自定义目录 / 系统 Download 目录）。
+     */
+    suspend fun saveGeneratedText(fileName: String, content: String): String? =
+        withContext(Dispatchers.IO) {
+            val tmp = File(context.cacheDir, "generated_${System.nanoTime()}.txt")
+            try {
+                tmp.writeText(content)
+                DownloadSaver.save(context, fileName, tmp, saveDirProvider())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DiagnosticLog.warn(
+                    DiagnosticLog.DOWNLOAD, "save_generated_failed",
+                    "保存生成文本失败：$fileName ${e.message}"
+                )
+                null
+            } finally {
+                tmp.delete()
+            }
+        }
+
+    /**
      * 是否把任务交给 Gopeed 引擎：设置里选了引擎 + 引擎已导入；GitHub 走镜像回退（引擎不支持），
      * **需要本地后处理的任务**（DASH 合轨、动图合成、抽取音轨 —— 引擎都没有这些能力）也始终用内置下载器。
      */

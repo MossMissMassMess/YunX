@@ -123,4 +123,10 @@
     <string name="sh_download_start_hint">After starting, you can check the progress on the \"Downloads\" page</string>
     <string name="sh_start_download">Start download</string>
     <string name="sh_close">Close</string>
+    <!-- Bilibili subtitles -->
+    <string name="sh_download_subtitle">Download subtitles</string>
+    <string name="sh_subtitle_choice_title">Choose subtitle language</string>
+    <string name="sh_subtitle_empty">This subtitle has no content</string>
+    <string name="sh_subtitle_saved">Subtitle saved: %1$s</string>
+    <string name="sh_subtitle_failed">Failed to save subtitle</string>
 </resources>

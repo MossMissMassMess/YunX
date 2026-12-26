@@ -123,4 +123,10 @@
     <string name="sh_download_start_hint">開始下載後，可在「下載」頁檢視儲存進度</string>
     <string name="sh_start_download">開始下載</string>
     <string name="sh_close">關閉</string>
+    <!-- B 站字幕 -->
+    <string name="sh_download_subtitle">下載字幕</string>
+    <string name="sh_subtitle_choice_title">選擇字幕語言</string>
+    <string name="sh_subtitle_empty">這條字幕沒有內容</string>
+    <string name="sh_subtitle_saved">字幕已儲存：%1$s</string>
+    <string name="sh_subtitle_failed">字幕儲存失敗</string>
 </resources>
