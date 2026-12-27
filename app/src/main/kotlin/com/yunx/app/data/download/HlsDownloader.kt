@@ -235,7 +235,7 @@ object HlsDownloader {
             val redirect = result.first
             if (redirect == null) return result.second
                 ?: throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_fetch_failed))
-            if (redirectCount >= MAX_REDIRECTS) break
+            if (redirectCount >= MAX_REDIRECTS) return@repeat
             current = redirect
         }
         throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_fetch_failed))
