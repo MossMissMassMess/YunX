@@ -31,8 +31,18 @@ import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.OutputStream
+import java.security.GeneralSecurityException
+import java.util.IdentityHashMap
 import kotlin.coroutines.coroutineContext
+
+/**
+ * HLS 加密内容不可处理的确定性失败：DRM、不支持的加密方式、取不到密钥、密钥长度非法、解密失败。
+ * 继承 [IllegalStateException]：上层任务失败时会把 message 直接作为失败原因展示给用户，
+ * 所以这里的 message 必须是用户可读文案；[DownloadManager] 的外层重试逻辑对这类错误不再重试。
+ */
+internal class HlsDownloadException(message: String) : IllegalStateException(message)
 
 /** Bounded HLS downloader that never forwards credentials across origins. */
 object HlsDownloader {
@@ -42,6 +52,7 @@ object HlsDownloader {
     private const val MAX_SEGMENTS = 20_000
     private const val MAX_SEGMENT_BYTES = 512L * 1024 * 1024
     private const val MAX_TOTAL_BYTES = 100L * 1024 * 1024 * 1024
+    private const val MAX_KEY_BYTES = 4096L
     private const val COPY_BUFFER_SIZE = 64 * 1024
 
     // Redirects are handled here so a cross-origin hop cannot inherit Cookie/Authorization.
@@ -61,22 +72,56 @@ object HlsDownloader {
             return@withContext false
         }
 
-        runCatching {
+        val outcome = runCatching {
             val master = fetchText(credentialOrigin, credentialOrigin, headers) ?: return@runCatching false
             val mediaUrl = resolveMediaPlaylist(master.finalUrl, master.text) ?: return@runCatching false
             val media = if (mediaUrl == master.finalUrl) master
             else fetchText(mediaUrl, credentialOrigin, headers) ?: return@runCatching false
 
-            if (media.text.contains("#EXT-X-KEY") || media.text.contains("#EXT-X-BYTERANGE")) {
-                Log.w(TAG, "HLS 含不支持的加密或 BYTERANGE")
+            // BYTERANGE 仍是独立的未支持能力（不属本次 AES 加密改造范围）
+            if (media.text.contains("#EXT-X-BYTERANGE")) {
+                Log.w(TAG, "HLS 含不支持的 BYTERANGE")
                 return@runCatching false
             }
 
-            val initUri = parseMapUri(media.text)?.let { HlsRequestPolicy.resolve(media.finalUrl, it) }
-            val rawSegments = parseSegments(media.text)
-            if (rawSegments.isEmpty()) return@runCatching false
-            val segments = rawSegments.map { raw ->
-                HlsRequestPolicy.resolve(media.finalUrl, raw)
+            val playlist = HlsPlaylistParser.parse(media.text)
+            if (playlist.segments.isEmpty()) return@runCatching false
+            if (playlist.segments.size > MAX_SEGMENTS) {
+                Log.w(TAG, "HLS 分片数量超过限制")
+                return@runCatching false
+            }
+            val init = playlist.init
+            val initKey = init?.key
+
+            // ★ 先校验全部密钥并把密钥取回，再开始写 destFile：
+            //   任何加密描述有问题（DRM / SAMPLE-AES / 无 URI / 缺 IV / 403）都在写第一个字节前失败，
+            //   不会留下半截文件，也不会让用户白等一整段。
+            if (initKey != null) {
+                validateKey(initKey)
+                // 加密 fMP4：init 段也要解，但它不是按分片序号排列的单元，缺省 IV 无从推导，
+                // 按 M3U8Quicker 的 encryptedFmp4ExtXMapRequiresAnExplicitIv 同样直接报错（不能用序号猜）。
+                if (initKey.iv == null) {
+                    throw HlsDownloadException(AppStrings.get(R.string.ed_hls_encrypted_map_needs_iv))
+                }
+            }
+            val keys = IdentityHashMap<HlsKeyInfo, ByteArray>()
+            for (segment in playlist.segments) {
+                val key = segment.key ?: continue
+                if (keys.containsKey(key)) continue
+                validateKey(key)
+                keys[key] = fetchKeyBytes(key, media.finalUrl, credentialOrigin, headers)
+            }
+            if (initKey != null && !keys.containsKey(initKey)) {
+                validateKey(initKey)
+                keys[initKey] = fetchKeyBytes(initKey, media.finalUrl, credentialOrigin, headers)
+            }
+
+            val initUri = init?.let { entry ->
+                HlsRequestPolicy.resolve(media.finalUrl, entry.uri)
+                    ?: throw IllegalArgumentException(AppStrings.get(R.string.ed_hls_segment_url_invalid))
+            }
+            val segmentUrls = playlist.segments.map { entry ->
+                HlsRequestPolicy.resolve(media.finalUrl, entry.uri)
                     ?: throw IllegalArgumentException(AppStrings.get(R.string.ed_hls_segment_url_invalid))
             }
 
@@ -84,28 +129,185 @@ object HlsDownloader {
             FileOutputStream(destFile, false).use { out ->
                 var total = 0L
                 if (initUri != null) {
-                    val wrote = fetchTo(initUri, credentialOrigin, headers, out, MAX_SEGMENT_BYTES) { bytes ->
+                    // 初始化段一旦加密，必须用 KEY 里的显式 IV 解密（上面已确保存在）
+                    val wrote = fetchTo(
+                        initUri, credentialOrigin, headers, out, MAX_SEGMENT_BYTES,
+                        initKey?.let { keys[it] }, initKey?.iv
+                    ) { bytes ->
                         total = checkedTotal(total, bytes)
                         onBytes(bytes)
                     } ?: return@runCatching false
                     if (wrote <= 0) return@runCatching false
                 }
-                segments.forEachIndexed { index, segment ->
-                    val wrote = fetchTo(segment, credentialOrigin, headers, out, MAX_SEGMENT_BYTES) { bytes ->
+                segmentUrls.forEachIndexed { index, segmentUrl ->
+                    val key = playlist.segments[index].key
+                    val iv = when {
+                        key == null -> null
+                        key.iv != null -> key.iv
+                        else -> HlsCrypto.sequenceIv(playlist.mediaSequence, index)
+                    }
+                    val wrote = fetchTo(
+                        segmentUrl, credentialOrigin, headers, out, MAX_SEGMENT_BYTES,
+                        key?.let { keys[it] }, iv
+                    ) { bytes ->
                         total = checkedTotal(total, bytes)
                         onBytes(bytes)
                     } ?: return@runCatching false
                     if (wrote <= 0) return@runCatching false
-                    if (index % 10 == 0) Log.d(TAG, "HLS 分片 ${index + 1}/${segments.size}")
+                    if (index % 10 == 0) Log.d(TAG, "HLS 分片 ${index + 1}/${segmentUrls.size}")
                 }
-                Log.d(TAG, "HLS 下载完成 segments=${segments.size} size=$total")
+                Log.d(TAG, "HLS 下载完成 segments=${segmentUrls.size} size=$total")
             }
             true
-        }.onFailure {
-            Log.e(TAG, "HLS 下载失败: ${it.message}")
-        }.getOrDefault(false).also { success ->
-            if (!success) destFile.delete()
         }
+
+        val error = outcome.exceptionOrNull()
+        if (error is HlsDownloadException) {
+            destFile.delete()
+            throw error
+        }
+        error?.let { Log.e(TAG, "HLS 下载失败: ${it.message}") }
+        val success = outcome.getOrDefault(false)
+        if (!success) destFile.delete()
+        success
+    }
+
+    // ---- HLS 加密：校验、取密钥、默认 IV、流式 AES-CBC 解密 ----
+
+    /** 在写任何下载文件之前先校验加密描述；DRM / 不支持的方式直接抛给用户看。 */
+    private fun validateKey(key: HlsKeyInfo) {
+        when (HlsCrypto.classify(key.method, key.keyFormat)) {
+            HlsKeyMethod.DRM -> {
+                // 产品决策：DRM 内容不尝试绕过，文案固定（日志写死原文）
+                Log.w(TAG, "该内容使用 DRM 保护，无法下载")
+                throw HlsDownloadException(AppStrings.get(R.string.ed_hls_drm_protected))
+            }
+            HlsKeyMethod.UNSUPPORTED -> throw HlsDownloadException(
+                AppStrings.get(R.string.ed_hls_key_method_unsupported, key.method.ifBlank { "?" })
+            )
+            HlsKeyMethod.NONE, HlsKeyMethod.AES_128, HlsKeyMethod.AES_192, HlsKeyMethod.AES_256 -> Unit
+        }
+        if (key.ivMalformed) throw HlsDownloadException(AppStrings.get(R.string.ed_hls_iv_invalid))
+    }
+
+    private suspend fun fetchKeyBytes(
+        key: HlsKeyInfo,
+        playlistUrl: HttpUrl,
+        credentialOrigin: HttpUrl,
+        headers: Map<String, String>
+    ): ByteArray {
+        val rawUri = key.uri
+        if (rawUri.isNullOrBlank()) {
+            throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_missing_uri))
+        }
+        // URI 是相对路径时，基准是媒体播放列表的 finalUrl（不是用户输入的原始 URL）
+        val keyUrl = HlsRequestPolicy.resolve(playlistUrl, rawUri)
+            ?: throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_uri_invalid))
+        val bytes = fetchKey(keyUrl, credentialOrigin, headers)
+        if (bytes.size != 16 && bytes.size != 24 && bytes.size != 32) {
+            throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_length_invalid, bytes.size))
+        }
+        return bytes
+    }
+
+    /**
+     * 取 key 字节。每个请求都经 [requestFor] → [HlsRequestPolicy.headersFor]：
+     * key 在第三方域名时不会带 Cookie/Authorization/Referer（沿用安全边界，不改策略）。
+     */
+    private suspend fun fetchKey(
+        startUrl: HttpUrl,
+        credentialOrigin: HttpUrl,
+        headers: Map<String, String>
+    ): ByteArray {
+        var current = startUrl
+        repeat(MAX_REDIRECTS + 1) { redirectCount ->
+            val result = executeCancellable(requestFor(current, credentialOrigin, headers)) { response ->
+                redirectTarget(response, current)?.let { return@executeCancellable it to null }
+                if (!response.isSuccessful) {
+                    throw HlsDownloadException(
+                        AppStrings.get(R.string.ed_hls_key_http_failed, response.code)
+                    )
+                }
+                val body = response.body
+                    ?: throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_fetch_failed))
+                null to readBoundedBytes(body.byteStream(), body.contentLength(), MAX_KEY_BYTES)
+            } ?: throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_fetch_failed))
+            val redirect = result.first
+            if (redirect == null) return result.second
+                ?: throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_fetch_failed))
+            if (redirectCount >= MAX_REDIRECTS) break
+            current = redirect
+        }
+        throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_fetch_failed))
+    }
+
+    private fun readBoundedBytes(input: InputStream, declaredLength: Long, maxBytes: Long): ByteArray {
+        if (declaredLength > maxBytes) {
+            throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_too_large))
+        }
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        input.use {
+            while (true) {
+                val count = it.read(buffer)
+                if (count < 0) break
+                if (count == 0) continue
+                if (output.size().toLong() + count > maxBytes) {
+                    throw HlsDownloadException(AppStrings.get(R.string.ed_hls_key_too_large))
+                }
+                output.write(buffer, 0, count)
+            }
+        }
+        return output.toByteArray()
+    }
+
+    /**
+     * 流式 AES-CBC（PKCS#7 填充）解密：读密文 → Cipher.update/doFinal → 写明文。
+     * 每个分片是独立的加密单元（各自带 padding），因此每片新建一个 Cipher，
+     * 读完后必须 doFinal()（处理末块并校验填充；填充不对会抛 BadPaddingException）。
+     */
+    private suspend fun copyDecrypted(
+        input: InputStream,
+        output: OutputStream,
+        key: ByteArray,
+        iv: ByteArray,
+        maxBytes: Long,
+        onBytes: suspend (Long) -> Unit
+    ): Long {
+        val cipher = try {
+            HlsCrypto.newDecryptCipher(key, iv)
+        } catch (e: GeneralSecurityException) {
+            throw HlsDownloadException(AppStrings.get(R.string.ed_hls_decrypt_failed))
+        }
+        val buffer = ByteArray(COPY_BUFFER_SIZE)
+        var cipherBytes = 0L
+        var plainBytes = 0L
+        try {
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count == 0) continue
+                cipherBytes += count
+                if (cipherBytes > maxBytes) {
+                    throw IllegalStateException(AppStrings.get(R.string.ed_hls_segment_too_large))
+                }
+                onBytes(count.toLong())
+                val plain = cipher.update(buffer, 0, count)
+                if (plain != null && plain.isNotEmpty()) {
+                    output.write(plain)
+                    plainBytes += plain.size
+                }
+            }
+            val tail = cipher.doFinal()
+            if (tail != null && tail.isNotEmpty()) {
+                output.write(tail)
+                plainBytes += tail.size
+            }
+        } catch (e: GeneralSecurityException) {
+            // 解密失败（填充错误等）：用户可读提示 + 上层不自动重试（重试结果一样）
+            throw HlsDownloadException(AppStrings.get(R.string.ed_hls_decrypt_failed))
+        }
+        return plainBytes
     }
 
     private data class FetchedText(val finalUrl: HttpUrl, val text: String)
@@ -137,6 +339,8 @@ object HlsDownloader {
         headers: Map<String, String>,
         output: OutputStream,
         maxBytes: Long,
+        key: ByteArray? = null,
+        iv: ByteArray? = null,
         onBytes: suspend (Long) -> Unit
     ): Long? {
         var current = startUrl
@@ -146,17 +350,22 @@ object HlsDownloader {
                 if (!response.isSuccessful) return@executeCancellable null
                 val body = response.body ?: return@executeCancellable null
                 if (body.contentLength() > maxBytes) throw IllegalStateException(AppStrings.get(R.string.ed_hls_segment_too_large))
-                var written = 0L
-                val buffer = ByteArray(COPY_BUFFER_SIZE)
-                body.byteStream().use { input ->
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        if (count == 0) continue
-                        written += count
-                        if (written > maxBytes) throw IllegalStateException(AppStrings.get(R.string.ed_hls_segment_too_large))
-                        output.write(buffer, 0, count)
-                        onBytes(count.toLong())
+                val written = body.byteStream().use { input ->
+                    if (key != null && iv != null) {
+                        copyDecrypted(input, output, key, iv, maxBytes, onBytes)
+                    } else {
+                        var plain = 0L
+                        val buffer = ByteArray(COPY_BUFFER_SIZE)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            if (count == 0) continue
+                            plain += count
+                            if (plain > maxBytes) throw IllegalStateException(AppStrings.get(R.string.ed_hls_segment_too_large))
+                            output.write(buffer, 0, count)
+                            onBytes(count.toLong())
+                        }
+                        plain
                     }
                 }
                 null to written
@@ -236,20 +445,5 @@ object HlsDownloader {
             }
         }
         return playlistUrl
-    }
-
-    private fun parseSegments(text: String): List<String> = buildList {
-        for (line in text.lineSequence()) {
-            val value = line.trim()
-            if (value.isNotBlank() && !value.startsWith("#")) {
-                if (size >= MAX_SEGMENTS) throw IllegalStateException(AppStrings.get(R.string.ed_hls_too_many_segments))
-                add(value)
-            }
-        }
-    }
-
-    private fun parseMapUri(text: String): String? {
-        val line = text.lineSequence().firstOrNull { it.startsWith("#EXT-X-MAP") } ?: return null
-        return Regex("""URI="([^"]+)"""").find(line)?.groupValues?.get(1)
     }
 }

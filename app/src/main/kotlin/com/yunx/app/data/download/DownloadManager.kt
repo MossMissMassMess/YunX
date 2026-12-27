@@ -1554,6 +1554,11 @@ class DownloadManager(
                 } catch (e: NonRetryableDownloadException) {
                     Log.d(TAG, "runTaskWithRetry: id=$id 不重试（确定性失败）：${e.message}")
                     throw e
+                } catch (e: HlsDownloadException) {
+                    // HLS 加密内容的问题（DRM、不支持的加密方式、密钥/IV 错误、解密失败）重试结果一样，
+                    // 别让用户看着进度归零再来一遍；message 已是用户可读文案，直接落成失败原因。
+                    Log.d(TAG, "runTaskWithRetry: id=$id 不重试（HLS 加密失败）：${e.message}")
+                    throw e
                 } catch (e: Exception) {
                     attempts++
                     if (isTaskActive() && attempts <= maxRetries) {
