@@ -1,5 +1,6 @@
 package com.yunx.app.data.download
 
+import java.nio.ByteBuffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -64,5 +65,27 @@ class DashVideoMimeTest {
         assertFalse(DashVideoMime.looksLikeAvc(byteArrayOf(0x01, 0x64, 0x00)))
         assertFalse(DashVideoMime.looksLikeAvc(hevcConfig))
         assertTrue(DashVideoMime.looksLikeAvc(avcConfig))
+    }
+
+    @Test
+    fun dolbyVisionDetectionIsCaseInsensitive() {
+        assertTrue(DashVideoMime.isDolbyVision("video/dolby-vision"))
+        assertTrue(DashVideoMime.isDolbyVision("VIDEO/DVHE"))
+        assertTrue(DashVideoMime.isDolbyVision("video/dvav"))
+        assertFalse(DashVideoMime.isDolbyVision("video/avc"))
+        assertFalse(DashVideoMime.isDolbyVision("audio/mp4a-latm"))
+        assertFalse(DashVideoMime.isDolbyVision(null))
+    }
+
+    @Test
+    fun readingCsdBytesDoesNotConsumeTheMuxerBuffer() {
+        // 回归：applyMuxableMime 曾直接 get() 掉 csd-0 的 position，
+        // 之后 MediaMuxer.addTrack 读到的 csd-0 剩 0 字节 → csd0 too small → 合轨失败。
+        val buffer = ByteBuffer.wrap(byteArrayOf(0x01, 0x02, 0x03, 0x04).clone())
+        val bytes = DashVideoMime.csdBytes(buffer)
+        assertEquals(4, bytes.size)
+        assertEquals(0, buffer.position())
+        assertEquals(4, buffer.remaining())
+        assertEquals(1, buffer.get(0))
     }
 }

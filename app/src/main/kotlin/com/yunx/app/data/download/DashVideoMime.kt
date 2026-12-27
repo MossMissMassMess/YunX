@@ -1,5 +1,6 @@
 package com.yunx.app.data.download
 
+import java.nio.ByteBuffer
 import java.util.Locale
 
 /**
@@ -36,9 +37,27 @@ internal object DashVideoMime {
      */
     fun muxable(mime: String?, csd0: ByteArray?): String? {
         if (mime == null) return null
-        val lower = mime.lowercase(Locale.ROOT)
-        if (lower !in DOLBY_VISION_VARIANTS) return mime
+        if (!isDolbyVision(mime)) return mime
         return if (looksLikeAvc(csd0)) "video/avc" else "video/hevc"
+    }
+
+    /** 该 mime 是否是系统封装器不认、需要改写的杜比视界变体（大小写不敏感） */
+    fun isDolbyVision(mime: String?): Boolean {
+        if (mime == null) return false
+        return mime.lowercase(Locale.ROOT) in DOLBY_VISION_VARIANTS
+    }
+
+    /**
+     * 从 `csd-0` 的 [ByteBuffer] 里复制出字节，**不改变原 buffer 的 position**。
+     *
+     * ★ 这里必须用 [ByteBuffer.duplicate]：`MediaFormat.getByteBuffer("csd-0")` 返回的就是
+     *   格式里那一个 buffer，直接 `get()` 会把 position 挪到 limit。之后
+     *   `MediaMuxer.addTrack(format)` 读到的 csd-0 就只剩 0 字节，MPEG4Writer 会打
+     *   `csd0 too small` / `Missing codec specific data`，合轨在 `stop()` 时报 -1007 失败。
+     */
+    fun csdBytes(buffer: ByteBuffer): ByteArray {
+        val copy = buffer.duplicate()
+        return ByteArray(copy.remaining()).also { copy.get(it) }
     }
 
     /** avcC 的特征：byte[4] 高 6 位全 1、byte[5] 高 3 位为 111 */

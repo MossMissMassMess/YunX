@@ -202,9 +202,12 @@ object DashMuxer {
      */
     private fun applyMuxableMime(format: MediaFormat) {
         val current = runCatching { format.getString(MediaFormat.KEY_MIME) }.getOrNull() ?: return
+        // 普通轨道（video/avc、audio/mp4a-latm…）不需要改写，连 csd-0 都不要碰
+        if (!DashVideoMime.isDolbyVision(current)) return
         val csd0 = runCatching {
             format.getByteBuffer("csd-0")?.let { buffer ->
-                ByteArray(buffer.remaining()).also { buffer.get(it) }
+                // ★ 不能直接 buffer.get()：会消耗掉原 csd-0 的 position，MediaMuxer 就再也读不到编码配置
+                DashVideoMime.csdBytes(buffer)
             }
         }.getOrNull()
         val fixed = DashVideoMime.muxable(current, csd0) ?: return
