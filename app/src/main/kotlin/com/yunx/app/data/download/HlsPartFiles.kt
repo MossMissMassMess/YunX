@@ -68,8 +68,12 @@ internal object HlsPartFiles {
                 file.delete()
                 return@forEach
             }
-            if (!file.name.startsWith(SEGMENT_PREFIX) || !file.name.endsWith(SEGMENT_SUFFIX)) return@forEach
-            val index = file.name.removePrefix(SEGMENT_PREFIX).removeSuffix(SEGMENT_SUFFIX).toIntOrNull()
+            // 不是我们约定的分片文件名（上次异常退出留下的杂物）也一并清掉
+            val index = if (file.name.startsWith(SEGMENT_PREFIX) && file.name.endsWith(SEGMENT_SUFFIX)) {
+                file.name.removePrefix(SEGMENT_PREFIX).removeSuffix(SEGMENT_SUFFIX).toIntOrNull()
+            } else {
+                null
+            }
             if (index == null || index !in restored) file.delete()
         }
     }
