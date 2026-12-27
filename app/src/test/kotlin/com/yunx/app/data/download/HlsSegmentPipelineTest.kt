@@ -110,7 +110,7 @@ class HlsSegmentPipelineTest {
     }
 
     @Test
-    fun twentySegmentsDownloadedConcurrentlyMatchSerialBytes() = runBlocking {
+    fun twentySegmentsDownloadedConcurrentlyMatchSerialBytes() = runBlocking<Unit> {
         val dir = tempDir()
         val parts = File(dir, "out.parts").apply { mkdirs() }
         val payloads = (0 until 20).map { i ->
@@ -142,7 +142,7 @@ class HlsSegmentPipelineTest {
     }
 
     @Test
-    fun failedSegmentIsRetriedOnlyForItself() = runBlocking {
+    fun failedSegmentIsRetriedOnlyForItself() = runBlocking<Unit> {
         val attempts = ConcurrentHashMap<Int, AtomicInteger>()
         val indices = (0 until 8).toList()
         HlsSegmentRunner.run(indices, concurrency = 4, retryDelaysMs = listOf(1L, 2L, 3L)) { index ->
@@ -155,7 +155,7 @@ class HlsSegmentPipelineTest {
     }
 
     @Test
-    fun segmentGivesUpAfterThreeRetries() = runBlocking {
+    fun segmentGivesUpAfterThreeRetries() = runBlocking<Unit> {
         val attempts = AtomicInteger()
         var caught = false
         try {
@@ -173,7 +173,7 @@ class HlsSegmentPipelineTest {
     }
 
     @Test
-    fun deterministicHlsFailureIsNotRetried() = runBlocking {
+    fun deterministicHlsFailureIsNotRetried() = runBlocking<Unit> {
         val attempts = AtomicInteger()
         var caught = false
         try {
@@ -189,7 +189,7 @@ class HlsSegmentPipelineTest {
     }
 
     @Test
-    fun concurrencyIsClampedToAtLeastOne() = runBlocking {
+    fun concurrencyIsClampedToAtLeastOne() = runBlocking<Unit> {
         val attempts = AtomicInteger()
         HlsSegmentRunner.run(listOf(0, 1), concurrency = 0, retryDelaysMs = emptyList()) {
             attempts.incrementAndGet()
