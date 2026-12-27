@@ -86,6 +86,6 @@ class DashVideoMimeTest {
         assertEquals(4, bytes.size)
         assertEquals(0, buffer.position())
         assertEquals(4, buffer.remaining())
-        assertEquals(1, buffer.get(0))
+        assertEquals(0x01.toByte(), buffer.get(0))
     }
 }
