@@ -1873,6 +1873,9 @@ fun MainScreen(
             }
         )
     }
+
+    // 移动数据下载确认框（全局唯一，见 MobileDataGuard）
+    MobileDataDialogHost()
 }
 
 
