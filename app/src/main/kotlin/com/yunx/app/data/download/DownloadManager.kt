@@ -2276,12 +2276,12 @@ class DownloadManager(
         hlsFile.delete()
         val downloaded = AtomicLong(0)
         val hlsLastAt = AtomicLong(0L)
-        val ok = HlsDownloader.download(task.url, headers, hlsFile) { bytes ->
+        val ok = HlsDownloader.download(task.url, headers, hlsFile, onBytes = { bytes ->
             speedLimiter.awaitAllow(bytes)
             val new = downloaded.addAndGet(bytes)
             persistProgressIfDue(id, new, 0, force = false, lastAt = hlsLastAt)
             notifyProgress(id, task.fileName, new, 0)
-        }
+        })
         if (!isTaskActive()) return
         if (!ok) {
             hlsFile.delete()
@@ -2421,12 +2421,12 @@ class DownloadManager(
                 // HLS（AcFun）：先把分片合成一个临时文件，再从它里面抽音轨
                 val downloaded = AtomicLong(0L)
                 val hlsLastAt = AtomicLong(0L)
-                val hlsOk = HlsDownloader.download(task.url, headers, source) { bytes ->
+                val hlsOk = HlsDownloader.download(task.url, headers, source, onBytes = { bytes ->
                     speedLimiter.awaitAllow(bytes)
                     val new = downloaded.addAndGet(bytes)
                     persistProgressIfDue(id, new, 0, force = false, lastAt = hlsLastAt)
                     notifyProgress(id, task.fileName, new, 0)
-                }
+                })
                 if (!hlsOk) throw IllegalStateException(AppStrings.get(R.string.ed_hls_download_failed_audio))
             } else {
                 streamUrlToFile(task.url, headers, source, id, task.fileName, progress, lastAt, totalBytes, streamRecorder)
