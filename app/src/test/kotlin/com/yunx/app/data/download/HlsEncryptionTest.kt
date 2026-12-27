@@ -158,4 +158,105 @@ class HlsEncryptionTest {
             assertTrue(plain.contentEquals(HlsCrypto.decrypt(ciphertext, key, iv)))
         }
     }
+
+    @Test
+    fun parsesByteRangeSegmentsWithExplicitAndImplicitOffsets() {
+        val playlist = HlsPlaylistParser.parse(
+            listOf(
+                "#EXTM3U",
+                "#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"800@0\"",
+                "#EXT-X-BYTERANGE:1000@800",
+                "#EXTINF:4.0,",
+                "media.mp4",
+                "#EXT-X-BYTERANGE:500",
+                "#EXTINF:4.0,",
+                "media.mp4",
+                "#EXTINF:4.0,",
+                "plain.mp4",
+                "#EXT-X-BYTERANGE:200@5000",
+                "#EXTINF:4.0,",
+                "media.mp4",
+                "#EXT-X-BYTERANGE:100",
+                "#EXTINF:4.0,",
+                "media.mp4"
+            ).joinToString("\n")
+        )
+        val initRange = playlist.init?.range
+        assertEquals(0L, initRange?.start)
+        assertEquals(799L, initRange?.endInclusive)
+        assertEquals(800L, initRange?.length)
+
+        assertEquals(5, playlist.segments.size)
+        assertEquals(HlsByteRange(800, 1799), playlist.segments[0].range)
+        assertEquals(HlsByteRange(1800, 2299), playlist.segments[1].range)
+        assertNull(playlist.segments[2].range)
+        assertEquals(HlsByteRange(5000, 5199), playlist.segments[3].range)
+        // 省略 offset：接在上一段同一个资源的 BYTERANGE 之后
+        assertEquals(HlsByteRange(5200, 5299), playlist.segments[4].range)
+    }
+
+    @Test
+    fun mapByteRangeWithoutOffsetStartsAtZero() {
+        val playlist = HlsPlaylistParser.parse(
+            listOf(
+                "#EXTM3U",
+                "#EXT-X-MAP:URI=\"init.mp4\",BYTERANGE=\"720\"",
+                "#EXTINF:1.0,",
+                "s.ts"
+            ).joinToString("\n")
+        )
+        assertEquals(HlsByteRange(0, 719), playlist.init?.range)
+        assertNull(playlist.segments[0].range)
+    }
+
+    @Test
+    fun byteRangeWithoutOffsetCannotGuessWhenNotContinuingSameResource() {
+        // 换了一个资源却省略 offset
+        var threw = false
+        try {
+            HlsPlaylistParser.parse(
+                listOf(
+                    "#EXTM3U",
+                    "#EXT-X-BYTERANGE:100@0",
+                    "a.ts",
+                    "#EXT-X-BYTERANGE:50",
+                    "b.ts"
+                ).joinToString("\n")
+            )
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+
+        // 上一个分片不是 BYTERANGE（普通整片），无法推算起点
+        threw = false
+        try {
+            HlsPlaylistParser.parse(
+                listOf(
+                    "#EXTM3U",
+                    "a.ts",
+                    "#EXT-X-BYTERANGE:50",
+                    "a.ts"
+                ).joinToString("\n")
+            )
+        } catch (e: IllegalArgumentException) {
+            threw = true
+        }
+        assertTrue(threw)
+    }
+
+    @Test
+    fun byteRangeRejectsInvalidLengthOrOffset() {
+        for (spec in listOf("0", "-5", "12@-1", "abc", "12@", "@5")) {
+            var threw = false
+            try {
+                HlsPlaylistParser.parse(
+                    listOf("#EXTM3U", "#EXT-X-BYTERANGE:$spec", "a.ts").joinToString("\n")
+                )
+            } catch (e: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("应拒绝 $spec", threw)
+        }
+    }
 }

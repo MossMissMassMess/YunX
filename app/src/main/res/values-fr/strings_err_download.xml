@@ -93,4 +93,6 @@
     <string name="ed_hls_iv_invalid">IV de chiffrement HLS non valide</string>
     <string name="ed_hls_encrypted_map_needs_iv">Le segment d\'initialisation fMP4 chiffré n\'a pas d\'IV explicite</string>
     <string name="ed_hls_decrypt_failed">Échec du déchiffrement HLS (clé ou IV incorrect, ou données corrompues)</string>
+    <string name="ed_hls_range_ignored">Le serveur a ignoré la requête Range du segment HLS (HTTP 200) ; écriture refusée</string>
+    <string name="ed_hls_range_mismatch">La plage d\'octets de la réponse du segment HLS ne correspond pas à la requête</string>
 </resources>

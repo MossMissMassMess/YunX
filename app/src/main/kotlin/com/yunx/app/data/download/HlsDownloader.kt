@@ -78,12 +78,6 @@ object HlsDownloader {
             val media = if (mediaUrl == master.finalUrl) master
             else fetchText(mediaUrl, credentialOrigin, headers) ?: return@runCatching false
 
-            // BYTERANGE 仍是独立的未支持能力（不属本次 AES 加密改造范围）
-            if (media.text.contains("#EXT-X-BYTERANGE")) {
-                Log.w(TAG, "HLS 含不支持的 BYTERANGE")
-                return@runCatching false
-            }
-
             val playlist = HlsPlaylistParser.parse(media.text)
             if (playlist.segments.isEmpty()) return@runCatching false
             if (playlist.segments.size > MAX_SEGMENTS) {
@@ -132,7 +126,7 @@ object HlsDownloader {
                     // 初始化段一旦加密，必须用 KEY 里的显式 IV 解密（上面已确保存在）
                     val wrote = fetchTo(
                         initUri, credentialOrigin, headers, out, MAX_SEGMENT_BYTES,
-                        initKey?.let { keys[it] }, initKey?.iv
+                        initKey?.let { keys[it] }, initKey?.iv, init?.range
                     ) { bytes ->
                         total = checkedTotal(total, bytes)
                         onBytes(bytes)
@@ -140,7 +134,8 @@ object HlsDownloader {
                     if (wrote <= 0) return@runCatching false
                 }
                 segmentUrls.forEachIndexed { index, segmentUrl ->
-                    val key = playlist.segments[index].key
+                    val segment = playlist.segments[index]
+                    val key = segment.key
                     val iv = when {
                         key == null -> null
                         key.iv != null -> key.iv
@@ -148,7 +143,7 @@ object HlsDownloader {
                     }
                     val wrote = fetchTo(
                         segmentUrl, credentialOrigin, headers, out, MAX_SEGMENT_BYTES,
-                        key?.let { keys[it] }, iv
+                        key?.let { keys[it] }, iv, segment.range
                     ) { bytes ->
                         total = checkedTotal(total, bytes)
                         onBytes(bytes)
@@ -261,6 +256,9 @@ object HlsDownloader {
         return output.toByteArray()
     }
 
+    /** [copyDecrypted] 的产出：明文长度与读入的密文长度（BYTERANGE 校验要用到密文字节数）。 */
+    private data class DecryptedChunk(val plainBytes: Long, val cipherBytes: Long)
+
     /**
      * 流式 AES-CBC（PKCS#7 填充）解密：读密文 → Cipher.update/doFinal → 写明文。
      * 每个分片是独立的加密单元（各自带 padding），因此每片新建一个 Cipher，
@@ -273,7 +271,7 @@ object HlsDownloader {
         iv: ByteArray,
         maxBytes: Long,
         onBytes: suspend (Long) -> Unit
-    ): Long {
+    ): DecryptedChunk {
         val cipher = try {
             HlsCrypto.newDecryptCipher(key, iv)
         } catch (e: GeneralSecurityException) {
@@ -307,7 +305,7 @@ object HlsDownloader {
             // 解密失败（填充错误等）：用户可读提示 + 上层不自动重试（重试结果一样）
             throw HlsDownloadException(AppStrings.get(R.string.ed_hls_decrypt_failed))
         }
-        return plainBytes
+        return DecryptedChunk(plainBytes, cipherBytes)
     }
 
     private data class FetchedText(val finalUrl: HttpUrl, val text: String)
@@ -341,18 +339,38 @@ object HlsDownloader {
         maxBytes: Long,
         key: ByteArray? = null,
         iv: ByteArray? = null,
+        range: HlsByteRange? = null,
         onBytes: suspend (Long) -> Unit
     ): Long? {
         var current = startUrl
         repeat(MAX_REDIRECTS + 1) { redirectCount ->
-            val result = executeCancellable(requestFor(current, credentialOrigin, headers)) { response ->
+            val result = executeCancellable(requestFor(current, credentialOrigin, headers, range)) { response ->
                 redirectTarget(response, current)?.let { return@executeCancellable it to null }
-                if (!response.isSuccessful) return@executeCancellable null
+                if (range != null) {
+                    // BYTERANGE 只接受 206 + 与请求完全一致的 Content-Range。
+                    // 服务器忽略 Range 回 200（整个文件）时绝不能当分片写进去——那会静默把成片拼坏。
+                    if (response.code == 200) {
+                        throw HlsDownloadException(AppStrings.get(R.string.ed_hls_range_ignored))
+                    }
+                    if (response.code != 206) return@executeCancellable null
+                    if (!HttpRangePolicy.matches(response.header("Content-Range"), range.start, range.endInclusive)) {
+                        throw HlsDownloadException(AppStrings.get(R.string.ed_hls_range_mismatch))
+                    }
+                } else if (!response.isSuccessful) {
+                    return@executeCancellable null
+                }
                 val body = response.body ?: return@executeCancellable null
                 if (body.contentLength() > maxBytes) throw IllegalStateException(AppStrings.get(R.string.ed_hls_segment_too_large))
+                if (range != null && body.contentLength() >= 0L && body.contentLength() != range.length) {
+                    throw HlsDownloadException(AppStrings.get(R.string.ed_hls_range_mismatch))
+                }
                 val written = body.byteStream().use { input ->
                     if (key != null && iv != null) {
-                        copyDecrypted(input, output, key, iv, maxBytes, onBytes)
+                        val decrypted = copyDecrypted(input, output, key, iv, maxBytes, onBytes)
+                        if (range != null && decrypted.cipherBytes != range.length) {
+                            throw HlsDownloadException(AppStrings.get(R.string.ed_hls_range_mismatch))
+                        }
+                        decrypted.plainBytes
                     } else {
                         var plain = 0L
                         val buffer = ByteArray(COPY_BUFFER_SIZE)
@@ -364,6 +382,9 @@ object HlsDownloader {
                             if (plain > maxBytes) throw IllegalStateException(AppStrings.get(R.string.ed_hls_segment_too_large))
                             output.write(buffer, 0, count)
                             onBytes(count.toLong())
+                        }
+                        if (range != null && plain != range.length) {
+                            throw HlsDownloadException(AppStrings.get(R.string.ed_hls_range_mismatch))
                         }
                         plain
                     }
@@ -381,12 +402,14 @@ object HlsDownloader {
     private fun requestFor(
         target: HttpUrl,
         credentialOrigin: HttpUrl,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        range: HlsByteRange? = null
     ): Request = Request.Builder()
         .url(target)
         .apply {
             HlsRequestPolicy.headersFor(target, credentialOrigin, headers)
                 .forEach { (name, value) -> header(name, value) }
+            if (range != null) header("Range", "bytes=${range.start}-${range.endInclusive}")
         }
         .get()
         .build()

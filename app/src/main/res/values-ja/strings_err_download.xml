@@ -93,4 +93,6 @@
     <string name="ed_hls_iv_invalid">HLS 暗号化 IV が無効です</string>
     <string name="ed_hls_encrypted_map_needs_iv">暗号化された fMP4 の初期化セグメントに明示的な IV がありません</string>
     <string name="ed_hls_decrypt_failed">HLS の復号に失敗しました（キーまたは IV が誤り、またはデータが破損しています）</string>
+    <string name="ed_hls_range_ignored">サーバーが HLS セグメントの Range リクエストを無視しました（HTTP 200）。書き込みを拒否しました</string>
+    <string name="ed_hls_range_mismatch">HLS セグメントの応答のバイト範囲がリクエストと一致しません</string>
 </resources>

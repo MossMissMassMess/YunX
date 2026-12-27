@@ -93,4 +93,6 @@
     <string name="ed_hls_iv_invalid">Invalid HLS encryption IV</string>
     <string name="ed_hls_encrypted_map_needs_iv">The encrypted fMP4 init segment is missing an explicit IV</string>
     <string name="ed_hls_decrypt_failed">HLS decryption failed (wrong key or IV, or corrupted data)</string>
+    <string name="ed_hls_range_ignored">The server ignored the HLS segment Range request (HTTP 200); refusing to write it</string>
+    <string name="ed_hls_range_mismatch">The HLS segment response range does not match the request</string>
 </resources>

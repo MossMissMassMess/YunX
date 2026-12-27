@@ -93,4 +93,6 @@
     <string name="ed_hls_iv_invalid">HLS 加密 IV 无效</string>
     <string name="ed_hls_encrypted_map_needs_iv">加密的 fMP4 初始化段缺少显式 IV</string>
     <string name="ed_hls_decrypt_failed">HLS 解密失败（密钥或 IV 不正确，或数据已损坏）</string>
+    <string name="ed_hls_range_ignored">服务器忽略了 HLS 分片的 Range 请求（返回 200），已拒绝写入</string>
+    <string name="ed_hls_range_mismatch">HLS 分片响应的字节范围与请求不一致</string>
 </resources>

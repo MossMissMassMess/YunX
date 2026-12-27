@@ -44,11 +44,24 @@ internal data class HlsKeyInfo(
     val keyFormat: String
 )
 
-/** `#EXT-X-MAP`：加密时它对应的 key 是 MAP 出现时正在生效的那一条。 */
-internal data class HlsInitSection(val uri: String, val key: HlsKeyInfo?)
+/** `#EXT-X-BYTERANGE` 指定的字节区间，两端都包含；[length] 就是 length 属性。 */
+internal data class HlsByteRange(val start: Long, val endInclusive: Long) {
+    val length: Long get() = endInclusive - start + 1
+}
+
+/** `#EXT-X-MAP`：加密时它对应的 key 是 MAP 出现时正在生效的那一条；MAP 自身可带 BYTERANGE。 */
+internal data class HlsInitSection(
+    val uri: String,
+    val key: HlsKeyInfo?,
+    val range: HlsByteRange? = null
+)
 
 /** 一个分片及其生效的 key（METHOD=NONE 后 key 为 null）。 */
-internal data class HlsSegment(val uri: String, val key: HlsKeyInfo?)
+internal data class HlsSegment(
+    val uri: String,
+    val key: HlsKeyInfo?,
+    val range: HlsByteRange? = null
+)
 
 internal data class HlsMediaPlaylist(
     val mediaSequence: Long,
@@ -66,6 +79,10 @@ internal object HlsPlaylistParser {
         var currentKey: HlsKeyInfo? = null
         var init: HlsInitSection? = null
         val segments = ArrayList<HlsSegment>()
+        // #EXT-X-BYTERANGE 只作用于紧随其后的那一个分片；offset 省略时接在上一个分片的末尾
+        var pendingRange: Pair<Long, Long?>? = null
+        var previousRangeUri: String? = null
+        var previousRangeEnd = 0L
         for (rawLine in text.lineSequence()) {
             val line = rawLine.trim()
             when {
@@ -91,18 +108,63 @@ internal object HlsPlaylistParser {
                         )
                     }
                 }
+                line.startsWith("#EXT-X-BYTERANGE:") -> {
+                    pendingRange = parseByteRange(line.substringAfter(':'))
+                        ?: throw IllegalArgumentException("EXT-X-BYTERANGE 无效: $line")
+                }
                 line.startsWith("#EXT-X-MAP:") -> {
                     if (init == null) {
                         val attributes = HlsCrypto.parseAttributes(line.substringAfter(':'))
                         val uri = attributes["URI"]
-                        if (!uri.isNullOrBlank()) init = HlsInitSection(uri, currentKey)
+                        if (!uri.isNullOrBlank()) {
+                            val range = attributes["BYTERANGE"]?.let { spec ->
+                                val parsed = parseByteRange(spec)
+                                    ?: throw IllegalArgumentException("EXT-X-MAP 的 BYTERANGE 无效: $spec")
+                                // MAP 的 BYTERANGE 没有“上一个分片”可续，省略 offset 就是 0
+                                val start = parsed.second ?: 0L
+                                HlsByteRange(start, start + parsed.first - 1)
+                            }
+                            init = HlsInitSection(uri, currentKey, range)
+                        }
                     }
                 }
                 line.startsWith("#") -> {}
-                else -> segments.add(HlsSegment(line, currentKey))
+                else -> {
+                    val pending = pendingRange
+                    pendingRange = null
+                    if (pending == null) {
+                        previousRangeUri = null
+                        segments.add(HlsSegment(line, currentKey))
+                    } else {
+                        val (length, explicitStart) = pending
+                        val start = explicitStart ?: run {
+                            if (previousRangeUri != line) {
+                                throw IllegalArgumentException("EXT-X-BYTERANGE 省略 offset 时，前一分片不是同一资源")
+                            }
+                            previousRangeEnd
+                        }
+                        segments.add(HlsSegment(line, currentKey, HlsByteRange(start, start + length - 1)))
+                        previousRangeUri = line
+                        previousRangeEnd = start + length
+                    }
+                }
             }
         }
         return HlsMediaPlaylist(mediaSequence, init, segments)
+    }
+
+    /** 解析 `length[@offset]`；两者都必须是非负整数（length 必须 > 0），否则返回 null。 */
+    private fun parseByteRange(spec: String): Pair<Long, Long?>? {
+        val text = spec.trim()
+        if (text.isEmpty()) return null
+        val at = text.indexOf('@')
+        val lengthText = if (at < 0) text else text.substring(0, at).trim()
+        val length = lengthText.toLongOrNull() ?: return null
+        if (length <= 0) return null
+        if (at < 0) return length to null
+        val offset = text.substring(at + 1).trim().toLongOrNull() ?: return null
+        if (offset < 0) return null
+        return length to offset
     }
 }
 
